@@ -628,7 +628,8 @@ BOOL SetFileAttributesW(LPCWSTR name, DWORD attrs) {
     std::string p;
     struct stat st;
     if (!ToPosix(name, p)) return FALSE;
-    if (stat(p.c_str(), &st) != 0) { SetErrorFromErrno(errno, p); return FALSE; }
+    if (lstat(p.c_str(), &st) != 0) { SetErrorFromErrno(errno, p); return FALSE; }
+    if (S_ISLNK(st.st_mode)) return TRUE;   // Windows sets a reparse point's own attributes; a link has none here, and chmod would reach its target
     SetHiddenPath(p, attrs & FILE_ATTRIBUTE_HIDDEN);
     if (S_ISDIR(st.st_mode)) return TRUE;   // a read-only folder on Windows still takes files; chmod would not mean that
     const mode_t m = ModeWithReadOnly(st.st_mode, attrs & FILE_ATTRIBUTE_READONLY);

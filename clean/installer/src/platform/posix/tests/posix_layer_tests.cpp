@@ -21,6 +21,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -96,6 +97,26 @@ void Files() {
     check(!DeleteFileW(In(L"b.txt").c_str()) && GetLastError() == ERROR_ACCESS_DENIED, "a read-only file is not deleted");
     check(CreateFileW(In(L"b.txt").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr) == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED, "nor opened for writing");
     check(SetFileAttributesW(In(L"b.txt").c_str(), FILE_ATTRIBUTE_NORMAL) && DeleteFileW(In(L"b.txt").c_str()), "normal again: deleted");
+
+    {   // a link has no attributes of its own here: the call succeeds and changes nothing it leads to
+        Put(In(L"linked.txt"), "abc");
+        std::string dir(Tmp.begin() + 2, Tmp.end());
+        for (auto& c : dir) if (c == '\\') c = '/';
+        const std::string target = dir + "/linked.txt", link = dir + "/linked.lnk";
+        chmod(target.c_str(), 0444);
+        std::filesystem::create_symlink(target, link);
+        struct stat before{}, after{};
+        check(stat(target.c_str(), &before) == 0 && (before.st_mode & 07777) == 0444, "a link to a read-only file: set up");
+        check(SetFileAttributesW(In(L"linked.lnk").c_str(), FILE_ATTRIBUTE_NORMAL), "a link: clearing attributes succeeds");
+        stat(target.c_str(), &after);
+        check(after.st_mode == before.st_mode, "  the file it leads to keeps its read-only mode");
+        check(SetFileAttributesW(In(L"linked.lnk").c_str(), FILE_ATTRIBUTE_HIDDEN), "  setting the hidden attribute succeeds");
+        check(lgetxattr(target.c_str(), "user.wronggpu.hidden", nullptr, 0) < 0, "  and gains no hidden mark");
+        check(!(GetFileAttributesW(In(L"linked.txt").c_str()) & FILE_ATTRIBUTE_HIDDEN) && (GetFileAttributesW(In(L"linked.txt").c_str()) & FILE_ATTRIBUTE_READONLY), "  the file still reads as read-only, not hidden");
+        std::filesystem::remove(link);
+        chmod(target.c_str(), 0644);
+        DeleteFileW(In(L"linked.txt").c_str());
+    }
 
     check(CreateDirectoryW(In(L"d").c_str(), nullptr) && !CreateDirectoryW(In(L"d").c_str(), nullptr) && GetLastError() == ERROR_ALREADY_EXISTS, "CreateDirectoryW twice: already exists");
     Put(In(L"d\\one.txt"), "1"); Put(In(L"d\\Two.txt"), "2"); Put(In(L"d\\three.dat"), "3");
@@ -790,10 +811,15 @@ void AppImageIdentity() {
         std::filesystem::create_directories(dir / "outside-nested");
         put(dir / "outside-nested" / "keep.txt", "keep");
         put(dir / "outside-file.txt", "keep");
+        chmod((dir / "outside-file.txt").c_str(), 0444);
         std::filesystem::create_directory_symlink(dir / "outside-nested", data / "model" / "linkdir");
         std::filesystem::create_symlink(dir / "outside-file.txt", data / "linkfile");
         check(wg::UninstallAppImage(ctx, &why) && !there(app) && !there(data) && there(dir / "outside-nested" / "keep.txt") && there(dir / "outside-file.txt"),
               "UninstallAppImage: links inside the data folder are removed, their targets stay");
+        struct stat outside{};
+        check(stat((dir / "outside-file.txt").c_str(), &outside) == 0 && (outside.st_mode & 07777) == 0444,
+              "UninstallAppImage: a read-only file a link leads to keeps its mode (the delete does not chmod through the link)");
+        chmod((dir / "outside-file.txt").c_str(), 0644);
     }
     unsetenv("APPIMAGE"); unsetenv("APPDIR"); unsetenv("WRONGGPU_TEST_PROC_ROOT"); unsetenv("LOCALAPPDATA");
 }
