@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Linux: the Windows registry as a small file-backed store (see win32_posix.h).
 //
-// HKEY_CURRENT_USER lives in $WRONGGPU_REGISTRY_FILE, else $XDG_DATA_HOME/WrongGPU/registry.ini (default ~/.local/share). A
-// WRONGGPU_TESTING build keeps it in memory unless WRONGGPU_REGISTRY_FILE is set: a test run never writes the player's file.
+// HKEY_CURRENT_USER lives in $XDG_DATA_HOME/WrongGPU/registry.ini (default ~/.local/share). A WRONGGPU_TESTING build keeps it in
+// memory unless WRONGGPU_REGISTRY_FILE names a file: a test run never writes the player's file. A release build never reads it.
 // Hives opened with RegLoadAppKeyW are files of their own. HKEY_LOCAL_MACHINE, HKEY_USERS and HKEY_CLASSES_ROOT read as empty
 // and refuse writes. HKCU\Software\Valve\Steam\SteamPath, when nothing was stored there, is the Linux Steam folder.
 #include <sys/stat.h>
@@ -163,8 +163,8 @@ LSTATUS SaveOrUndo(Store* s, std::map<std::string, Key>& before) {
 }
 
 std::string UserFile() {
-    if (const char* e = std::getenv("WRONGGPU_REGISTRY_FILE")) if (*e) return e;
 #ifdef WRONGGPU_TESTING
+    if (const char* e = std::getenv("WRONGGPU_REGISTRY_FILE")) if (*e) return e;
     return "";
 #else
     return XdgDataHome() + "/WrongGPU/registry.ini";
