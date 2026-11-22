@@ -815,6 +815,7 @@ int Verb(const wstring& verb, const Args& a, Output& o) {
     }
     if (verb == L"windows-folder") {  // rrconfig.h: where a non-Steam game's Windows profile is (asked once, remembered)
         wstring exe, dir, why;
+        if (!NativeLinux()) { why = L"windows-folder is for the Linux launcher only"; o.j.S("error", why); Print(why); return EXIT_REFUSED; }
         if (!Game(a, o, exe, dir)) return o.code;
         if (a.pos.size() > 1 || a.has(L"clear")) {
             if (!RememberWindowsFolder(g.ctx, exe, a.has(L"clear") ? wstring() : a.pos[1], &why)) { o.j.S("error", why); Print(why); return EXIT_REFUSED; }
