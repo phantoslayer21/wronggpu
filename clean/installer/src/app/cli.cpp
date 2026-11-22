@@ -804,13 +804,13 @@ int Verb(const wstring& verb, const Args& a, Output& o) {
         o.j.Key("appimage").Obj().S("file", file).S("data", data);
         if (!a.has(L"confirm")) {
             o.j.B("removed", false).End();
-            Print(L"Would delete " + file + L" and WrongGPU's data folder " + data + L". Nothing was removed; add --confirm to do it.");
+            Print(L"Would delete " + ShownPath(file) + L" and WrongGPU's data folder " + ShownPath(data) + L". Nothing was removed; add --confirm to do it.");
             return EXIT_OK;
         }
         wstring kept, gone;
         if (!UninstallAppImage(g.ctx, &why, &gone, &kept)) { o.j.B("removed", !gone.empty()).End(); o.j.S("error", why); Print(why); return EXIT_REFUSED; }
         o.j.B("removed", true).S("kept", kept).End();
-        Print(L"WrongGPU is uninstalled: " + file + L" and " + data + L" are deleted." + (kept.empty() ? wstring() : L" " + kept));
+        Print(L"WrongGPU is uninstalled: " + ShownPath(file) + L" and " + ShownPath(data) + L" are deleted." + (kept.empty() ? wstring() : L" " + kept));
         return EXIT_OK;
     }
     if (verb == L"windows-folder") {  // rrconfig.h: where a non-Steam game's Windows profile is (asked once, remembered)

@@ -95,6 +95,7 @@ class T:
         facts.require_test_hooks(cmd[0])  # fails closed before it runs: a testing build with the isolation hooks only
         start, astart = os.path.getsize(self.log) if os.path.isfile(self.log) else 0, iso.access_size(self.work)
         p = subprocess.run(cmd, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, cwd=cwd)
+        self.stdout = p.stdout
         try:
             with open(self.out, encoding="utf-8") as f:
                 self.j = json.load(f)

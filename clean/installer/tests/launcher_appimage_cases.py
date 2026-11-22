@@ -86,6 +86,9 @@ def run(t, opti):
         rc = t.run("uninstall-appimage")
         t.check("appimage: without --confirm it says what would go and deletes nothing", rc == 0 and t.j.get("appimage", {}).get("removed") is False and
                 t.j["appimage"].get("file", "").endswith("WrongGPU-0.6.5-x86_64.AppImage") and t.j["appimage"].get("data", "").endswith("WrongGPU") and untouched(), (rc, t.j))
+        said = t.stdout.decode("utf-8", "replace")
+        t.check("appimage: the dry run's words show the paths as the player's shell does (no drive letter, forward slashes)",
+                host(image) in said and host(data) in said and "Z:" not in said and "\\" not in said, said)
         # a game that still has WrongGPU stops it: both stay (its record reads the data)
         gb, gexe = pc._game(t, os.path.join(base, "games", "Some Game"), "Game.exe")
         t.env = saved
@@ -100,6 +103,9 @@ def run(t, opti):
         rc = t.run("uninstall-appimage", "--confirm", "--noscan")
         t.check("appimage: confirmed: the AppImage file and the data folder are gone, exit 0", rc == 0 and t.j.get("appimage", {}).get("removed") is True and
                 not os.path.exists(image) and not os.path.exists(data), (rc, t.j, os.path.exists(data)))
+        said = t.stdout.decode("utf-8", "replace")
+        t.check("appimage: the confirmed run's words show the paths as the player's shell does",
+                host(image) in said and host(data) in said and "Z:" not in said and "\\" not in said, said)
         t.check("appimage: nothing else went: another AppImage next to it, another program's data folder, the game's files",
                 os.path.isfile(sibling) and os.path.isfile(neighbour) and os.path.isdir(apps) and os.path.isfile(gexe) and
                 sorted(os.listdir(os.path.dirname(gexe))) == game_files, (os.listdir(apps), os.path.isfile(neighbour)))
