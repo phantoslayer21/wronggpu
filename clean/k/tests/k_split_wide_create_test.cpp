@@ -5,6 +5,7 @@
 //
 //   k_split_wide_create_test <build dir (dx12/manifest.json)> <model dir (K/model.wgcm)> <map> <options> [fail:<prefix>]...
 //     fail:<prefix>  prepare(kernel) fails for every kernel whose name starts with <prefix>
+//     badsig:<name>  require_d3d12_port(name, ...) fails (the manifest's argument signature does not match)
 //   output: "created <0|1>", "error <text>", "notes <text>" (newlines as " | "), "prepared <kernel>" per prepare call,
 //   "launched <kernel> <count>" per kernel launched
 #include <cstdio>
@@ -20,6 +21,7 @@ using namespace wgrt;
 class FakeDevice : public Device {
  public:
   std::vector<std::string> fail_prefixes;
+  std::vector<std::string> bad_signatures;
   std::vector<std::string> prepared;
   std::map<std::string, int> launched;
   DevPtr next = 4096;
@@ -44,7 +46,14 @@ class FakeDevice : public Device {
     ++launched[kernel];
     return true;
   }
-  bool require_d3d12_port(const std::string&, const char*) override { return true; }
+  bool require_d3d12_port(const std::string& kernel, const char* sig) override {
+    for (const std::string& b : bad_signatures)
+      if (kernel == b) {
+        err_ = "native D3D12: " + kernel + " has another argument signature than " + sig + " (forced)";
+        return false;
+      }
+    return true;
+  }
   bool prepare(const std::string& kernel) override {
     prepared.push_back(kernel);
     for (const std::string& f : fail_prefixes)
@@ -79,6 +88,7 @@ int main(int argc, char** argv) {
   FakeDevice dev;
   for (int i = 5; i < argc; ++i)
     if (std::strncmp(argv[i], "fail:", 5) == 0) dev.fail_prefixes.push_back(argv[i] + 5);
+    else if (std::strncmp(argv[i], "badsig:", 7) == 0) dev.bad_signatures.push_back(argv[i] + 7);
   WgRtConfig c = {};
   c.build_dir = argv[1];
   c.model_dir = argv[2];

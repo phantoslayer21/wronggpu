@@ -692,6 +692,13 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   if (!kswt.empty()) return fail("model K: k_split_wide_test is a test hook of developer builds only");
 #endif
   // SMX-SELFCHECK-SOURCE END
+  // k_e0_mr=on (the native D3D12 device, backend 3; off by default): stage e0's two-window kernel k_stage2_e0 runs as k_stage2_e0_mr
+  // (clean/k/dx12/kernels/k_block.hlsl: KB_MERGE_ROLL = 1, the merge's K loop kept as a loop of one tile; the same products in the same order)
+  {
+    const std::string mr = option(c, "k_e0_mr");
+    if (!mr.empty() && mr != "on" && mr != "off") return fail("model K: k_e0_mr must be on or off");
+    e0_mr_ = c.backend == 3 && mr == "on";
+  }
   // k_fill=<0..255> (test use, changes no value a frame writes): every buffer a frame writes and both history copies are
   // filled with this byte after allocation, before the first frame, so that a test with a different byte per backend
   // sees a write a frame did not make (first-frame and reset-only writes included) as a difference
@@ -792,6 +799,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       const bool one = std::strcmp(name, "e0") != 0 && std::strcmp(name, "e1") != 0 && !st.head;
       const std::string kernel = std::string(one ? "k_stage_" : "k_stage2_") + name + (st.head ? "_hp" : "");
       if (!dev_->require_d3d12_port(kernel, st.head ? "s184:p19.b32,p,p,p" : "s184:p19.b32,p")) return dfail();
+      // k_e0_mr: the port that runs in its place takes the same arguments
+      if (e0_mr_ && std::strcmp(name, "e0") == 0 && !dev_->require_d3d12_port("k_stage2_e0_mr", "s184:p19.b32,p")) return dfail();
       if (c.backend == 3 && one && !dev_->require_d3d12_port(kernel + "__rodd", "s184:p19.b32,p")) return dfail();
       const auto& weight = blobs_.at(name);
       std::vector<uint8_t> compact;
@@ -1310,6 +1319,7 @@ bool KRuntime::launch(const char* kernel, unsigned grid, unsigned block, void* a
     if (split_wide_on(stage)) return split_wide(stage, kernel[12] != 0, a0);
   }
   // SMX-SELFCHECK-SOURCE END
+  if (e0_mr_ && std::strcmp(kernel, "k_stage2_e0") == 0) kernel = "k_stage2_e0_mr";  // k_e0_mr=on
   void* args[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
   if (pending_mark_ >= 0) {
     const int e = pending_mark_;
@@ -1934,6 +1944,7 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
       if ((std::strcmp(ph, "expand") != 0 || sname[0] == 'd') && (std::strcmp(ph, "merge") != 0 || sname[0] == 'e'))
         v.push_back(s + ph);
   }
+  if (e0_mr_) v.push_back("k_stage2_e0_mr");  // k_e0_mr: the stage's kernel runs under this name
   v.push_back("k_mix_probe");
   v.push_back("k_mix_probe__rodd");
   v.push_back((compact_head_ ? "k_out_pixel_c" : "k_out_pixel") + d);
