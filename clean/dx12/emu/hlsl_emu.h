@@ -131,6 +131,11 @@ inline half2 operator+(half2 a, half2 b) { return half2(h16((float)a.x + (float)
 inline half2 operator-(half2 a, half2 b) { return half2(h16((float)a.x - (float)b.x), h16((float)a.y - (float)b.y)); }
 inline half2 operator*(half2 a, half2 b) { return half2(h16((float)a.x * (float)b.x), h16((float)a.y * (float)b.y)); }
 inline half2 operator-(half2 a) { return half2(-a.x, -a.y); }
+// mad on FP16 values: one fused multiply-add rounded once to FP16 (RADV compiles it to ffma). A double FMA of FP16 operands
+// keeps every bit that can decide the FP16 rounding, so rounding its result to FP16 is the single correct rounding.
+inline _Float16 hfma(_Float16 a, _Float16 b, _Float16 c) { return (_Float16)std::fma((double)a, (double)b, (double)c); }
+inline _Float16 mad(_Float16 a, _Float16 b, _Float16 c) { return hfma(a, b, c); }
+inline half2 mad(half2 a, half2 b, half2 c) { return half2(hfma(a.x, b.x, c.x), hfma(a.y, b.y, c.y)); }
 inline _Float16 hmin(_Float16 a, _Float16 b) { return h16(std::fmin((float)a, (float)b)); }
 inline _Float16 hmax(_Float16 a, _Float16 b) { return h16(std::fmax((float)a, (float)b)); }
 inline half2 min(half2 a, half2 b) { return half2(hmin(a.x, b.x), hmin(a.y, b.y)); }
