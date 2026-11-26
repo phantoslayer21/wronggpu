@@ -85,7 +85,7 @@ WG_KERNEL(k_out_color)
     uint2 tap;
     uint tT;
     ko_color_tap(kio_texel(i, j), tap, tT);
-    wg_st64(p_ctap, (uint)id * 8u, tap);
+    wg_mem.Store2(((p_ctap >> 3) + (uint)id) << 3, tap);
     wg_st16(p_ctapT, (uint)id * 2u, tT);
 }
 
@@ -102,20 +102,24 @@ float4 ko_bilinear_hc(int w, int h, float cx, float cy)
     x0 = fx0 != fx0 ? 0 : x0;
     y0 = fy0 != fy0 ? 0 : y0;
     uint2 q00, q10, q01, q11;
-    // HIP KO_ADDR_FAST: all four corners inside (no clamp): two 128-bit row loads instead of four 64-bit loads
+    // 8-byte texel-unit addressing (<< 3): p_Hc is 8B-aligned (not 16B when y0 * w + x0 is odd),
+    // so four Load2((t << 3)) emit 4 global_load_b64 (0 b32, 0 v_and_b32) on RADV/ACO instead of 8 b32.
+    const uint hcb = p_Hc >> 3;
     [branch] if ((uint)x0 <= (uint)(w - 2) && (uint)y0 <= (uint)(h - 2)) {
-        const uint voff = ((uint)y0 * (uint)w + (uint)x0) * 8u, r1 = p_Hc + (uint)w * 8u;
-        const uint4 row0 = wg_ld128(p_Hc, voff);
-        const uint4 row1 = wg_ld128(r1, voff);
-        q00 = row0.xy; q10 = row0.zw;
-        q01 = row1.xy; q11 = row1.zw;
+        const uint t0 = hcb + (uint)y0 * (uint)w + (uint)x0;
+        const uint t1 = t0 + (uint)w;
+        q00 = wg_mem.Load2(t0 << 3);
+        q10 = wg_mem.Load2((t0 + 1u) << 3);
+        q01 = wg_mem.Load2(t1 << 3);
+        q11 = wg_mem.Load2((t1 + 1u) << 3);
     } else {
         const int xa = ko_clampi(x0, w), xb = ko_clampi(x0 + 1, w);
         const int ya = ko_clampi(y0, h), yb = ko_clampi(y0 + 1, h);
-        q00 = wg_ld64(p_Hc, ((uint)ya * (uint)w + (uint)xa) * 8u);
-        q10 = wg_ld64(p_Hc, ((uint)ya * (uint)w + (uint)xb) * 8u);
-        q01 = wg_ld64(p_Hc, ((uint)yb * (uint)w + (uint)xa) * 8u);
-        q11 = wg_ld64(p_Hc, ((uint)yb * (uint)w + (uint)xb) * 8u);
+        const uint ra = hcb + (uint)ya * (uint)w, rb = hcb + (uint)yb * (uint)w;
+        q00 = wg_mem.Load2((ra + (uint)xa) << 3);
+        q10 = wg_mem.Load2((ra + (uint)xb) << 3);
+        q01 = wg_mem.Load2((rb + (uint)xa) << 3);
+        q11 = wg_mem.Load2((rb + (uint)xb) << 3);
     }
     const float omfy = 1.0f - fy;
     const float4 v00 = float4(f16tof32(q00.x), wg_h2f_hi(q00.x), f16tof32(q00.y), wg_h2f_hi(q00.y));
@@ -297,7 +301,7 @@ WG_KERNEL(k_out_pixel_c)
     const int k = (u & 1) + 2 * (v & 1);
     const int bxn = ki_min(u >> 1, f_Bw - 1), byn = WaveReadLaneFirst(ki_min(v >> 1, f_Bh - 1));
 #if KO_COMPACT
-    const uint2 nvw = wg_ld64(p_N, (((uint)(2 * byn + (k >> 1)) * (2u * (uint)f_Bw) + (uint)(2 * bxn + (k & 1))) * 4u) * 2u);
+    const uint2 nvw = wg_mem.Load2(((p_N >> 3) + (uint)(2 * byn + (k >> 1)) * (2u * (uint)f_Bw) + (uint)(2 * bxn + (k & 1))) << 3);
     const half nv0 = kh_bits(nvw.x & 0xffffu), nv1 = kh_bits(nvw.x >> 16), nv9 = kh_bits(nvw.y & 0xffffu);
 #else
     const uint ncb = (((uint)byn * (uint)f_Bw + (uint)bxn) * 40u + 10u * (uint)k) * 2u;
@@ -320,20 +324,23 @@ WG_KERNEL(k_out_pixel_c)
         const half w3 = kh_mul(fx, fy);
         const int bx = (int)(o_x + (float)flx), by = WaveReadLaneFirst((int)(o_y + (float)fly));
         uint2 tq0, tq1, tq2, tq3;
-        // HIP KO_ADDR_FAST: the 2 x 2 taps inside the render image (no clamp): two 128-bit row loads
+        // 8-byte texel-unit addressing (<< 3): p_ctap is 8B-aligned (not 16B on odd texel index).
+        const uint ctb = p_ctap >> 3;
         [branch] if (bx >= 0 && bx <= f_rw - 2 && by >= 0 && by <= f_rh - 2) {
-            const uint voff = ((uint)by * (uint)f_rw + (uint)bx) * 8u;
-            const uint4 cr0 = wg_ld128(p_ctap, voff);
-            const uint4 cr1 = wg_ld128(p_ctap + (uint)f_rw * 8u, voff);
-            tq0 = cr0.xy; tq1 = cr0.zw;
-            tq2 = cr1.xy; tq3 = cr1.zw;
+            const uint t0 = ctb + (uint)by * (uint)f_rw + (uint)bx;
+            const uint t1 = t0 + (uint)f_rw;
+            tq0 = wg_mem.Load2(t0 << 3);
+            tq1 = wg_mem.Load2((t0 + 1u) << 3);
+            tq2 = wg_mem.Load2(t1 << 3);
+            tq3 = wg_mem.Load2((t1 + 1u) << 3);
         } else {
             const int txa = ko_clampi(bx, f_rw), txb = ko_clampi(bx + 1, f_rw);
-            const uint rya = (uint)ko_clampi(by, f_rh) * (uint)f_rw, ryb = (uint)ko_clampi(by + 1, f_rh) * (uint)f_rw;
-            tq0 = wg_ld64(p_ctap, (rya + (uint)txa) * 8u);
-            tq1 = wg_ld64(p_ctap, (rya + (uint)txb) * 8u);
-            tq2 = wg_ld64(p_ctap, (ryb + (uint)txa) * 8u);
-            tq3 = wg_ld64(p_ctap, (ryb + (uint)txb) * 8u);
+            const uint rya = ctb + (uint)ko_clampi(by, f_rh) * (uint)f_rw;
+            const uint ryb = ctb + (uint)ko_clampi(by + 1, f_rh) * (uint)f_rw;
+            tq0 = wg_mem.Load2((rya + (uint)txa) << 3);
+            tq1 = wg_mem.Load2((rya + (uint)txb) << 3);
+            tq2 = wg_mem.Load2((ryb + (uint)txa) << 3);
+            tq3 = wg_mem.Load2((ryb + (uint)txb) << 3);
         }
         // the four taps written out (a [unroll] loop with the q == 0 select and indexed tq[q] / w[q] stayed rolled in
         // the ISA: a 4-iteration loop of selects); the same operations in the same order
@@ -672,8 +679,8 @@ WG_KERNEL(k_out_pixel_c)
     [branch] if (!(s3 <= Yp)) kk = ko_div(Yp, s3);
     if (!active)
         return;
-    wg_st64(p_Hcout, ((uint)y * (uint)W16 + (uint)x) * 8u,
-            uint2(ko_f2h(Yp) | (ko_f2h(Coo * kk) << 16), ko_f2h(Cgo * kk) | ((ma_r >> 16) << 16)));
+    wg_mem.Store2(((p_Hcout >> 3) + (uint)y * (uint)W16 + (uint)x) << 3,
+                  uint2(ko_f2h(Yp) | (ko_f2h(Coo * kk) << 16), ko_f2h(Cgo * kk) | ((ma_r >> 16) << 16)));
 
     // 6.7 game output
     if (x < f_W && y < f_H) {
@@ -692,14 +699,14 @@ WG_KERNEL(k_out_pixel_c)
         ko_store_out(x, y, R, G, B, cbar3);
 #else
         if (p_omode == KIO_OUT_RGBA16F) {
-            wg_st64(p_out, ((uint)y * (uint)p_opitch + (uint)x) * 8u, uint2(ko_f2h(R) | (ko_f2h(G) << 16), ko_f2h(B) | (kh_u(cbar3) << 16)));
+            wg_mem.Store2(((p_out >> 3) + (uint)y * (uint)p_opitch + (uint)x) << 3, uint2(ko_f2h(R) | (ko_f2h(G) << 16), ko_f2h(B) | (kh_u(cbar3) << 16)));
         } else if (p_omode == KIO_OUT_RGB32F) {
             const uint o = ((uint)y * (uint)p_opitch + (uint)x) * 12u;
             wg_stf(p_out, o, R);
             wg_stf(p_out, o + 4u, G);
             wg_stf(p_out, o + 8u, B);
         } else {
-            wg_st128(p_out, ((uint)y * (uint)p_opitch + (uint)x) * 16u, asuint(float4(R, G, B, (float)cbar3)));
+            wg_mem.Store4(((p_out >> 4) + (uint)y * (uint)p_opitch + (uint)x) << 4, asuint(float4(R, G, B, (float)cbar3)));
         }
 #endif
     }

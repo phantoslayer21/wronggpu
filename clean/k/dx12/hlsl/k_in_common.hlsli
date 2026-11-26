@@ -205,14 +205,14 @@ KiFine ki_fine(KInParams P, KiHost k, int fx, int fy)
 float3 ki_rgb(KFrameIn F, float4 c) { return kf_pm3((float3)F.kappa, max(c.xyz, 0.0f)); }
 void ki_store_x0(uint x0, int id, int k, float c0, float c1, float c2, float c3)
 {
-    wg_st64(x0, ((uint)id * 16u + 4u * (uint)k) * 2u,
-            uint2(ki_f2h(c0) | (ki_f2h(c1) << 16), ki_f2h(c2) | (ki_f2h(c3) << 16)));
+    wg_mem.Store2(((x0 >> 3) + (uint)id * 4u + (uint)k) << 3,
+                  uint2(ki_f2h(c0) | (ki_f2h(c1) << 16), ki_f2h(c2) | (ki_f2h(c3) << 16)));
 }
 
 #if defined(KI_TILED_PACKED_S)
 void ki_store_tiled_x0(uint x0, int id, int k, uint c0, uint c1, float c2, float c3)
 {
-    wg_st64(x0, ((uint)id * 16u + 4u * (uint)k) * 2u,
-            uint2(c0 | (c1 << 16), ki_f2h(c2) | (ki_f2h(c3) << 16)));
+    wg_mem.Store2(((x0 >> 3) + (uint)id * 4u + (uint)k) << 3,
+                  uint2(c0 | (c1 << 16), ki_f2h(c2) | (ki_f2h(c3) << 16)));
 }
 #endif

@@ -292,7 +292,7 @@ WG_KERNEL(k_in_tiled)
             ki_color_tap(F, craw, ctap, ctT);
             if (own) {
                 const uint cid = (uint)(raw_y * F.rw + raw_x);
-                wg_st64(P_ctap, cid * 8u, ctap);
+                wg_mem.Store2(((P_ctap >> 3) + cid) << 3, ctap);
                 wg_st16(P_ctapT, cid * 2u, ctT);
             }
         }

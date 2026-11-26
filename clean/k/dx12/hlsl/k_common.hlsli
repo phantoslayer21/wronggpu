@@ -79,7 +79,7 @@ uint4 wgk_ld128_a16(uint base, uint off) { return wg_mem.Load4((base & ~15u) + o
 uint4 wgk_ld128_a16(uint base, uint off) { return wg_mem.Load4((base + off) & (KB_LD_A16 ? ~15u : ~0u)); }
 #endif
 uint4 wgk_ld8(uint base, uint off_h) { return wgk_ld128_a16(base, off_h * 2u); }
-void wgk_st8(uint base, uint off_h, uint4 v) { wg_st128(base, off_h * 2u, v); }
+void wgk_st8(uint base, uint off_h, uint4 v) { wg_mem.Store4((base + off_h * 2u) & (KB_LD_A16 ? ~15u : ~0u), v); }
 uint4 wgk_zero8() { return uint4(0u, 0u, 0u, 0u); }
 v8f wgk_zero8f() { return wg_splat(0.0f); }
 
