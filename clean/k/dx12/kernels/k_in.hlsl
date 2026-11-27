@@ -277,15 +277,36 @@ WG_KERNEL(k_in_tiled)
     const int own_x1 = WaveReadLaneFirst(bx0 + 8 < F.Bw ? ki_max(ki_min((int)kf_R(F.jx + kf_fma((float)(4 * (bx0 + 8) + 1), hk.a_x, -0.5f)) - 1, F.rw - 1), 0) : F.rw);
     const int own_y1 = WaveReadLaneFirst(by0 + 8 < F.Bh ? ki_max(ki_min((int)kf_R(F.jy + kf_fma((float)(4 * (by0 + 8) + 1), hk.a_y, -0.5f)) - 1, F.rh - 1), 0) : F.rh);
 #endif
-    [loop] for (int q = lane; q < 24 * 24 + (int)kf_opq_z_; q += 256) {
-        const int raw_x = tx0 + q % 24, raw_y = ty0 + q / 24;
+    // The part of the 24 x 24 tile this workgroup reads: up to the right / lower neighbour of its last colour centre
+    // (cx of u = 2 (bx0 + 7) + 1, the largest 2 u + 1 = 4 bx0 + 31; cx and cy grow with u and v), and in the _color forms
+    // at least every render pixel it owns. About 30 a_x + 4 columns: 24 at Quality, ~19 at Performance, ~14 at Ultra
+    // Performance. A tap outside it takes the consumer's uncached form (ki_tiled_tap, the same value), so the extent
+    // decides speed only, never a result.
+    int tw = ki_max(ki_min((int)kf_R(F.jx + kf_fma((float)(4 * bx0 + 31), hk.a_x, -0.5f)) + 2 - tx0, 24), 1);
+    int th = ki_max(ki_min((int)kf_R(F.jy + kf_fma((float)(4 * by0 + 31), hk.a_y, -0.5f)) + 2 - ty0, 24), 1);
+#if K_COLOR
+    tw = ki_max(tw, ki_min(own_x1 - tx0, 24));
+    th = ki_max(th, ki_min(own_y1 - ty0, 24));
+#endif
+    tw = WaveReadLaneFirst(tw);
+    th = WaveReadLaneFirst(th);
+    // row = floor(q / tw) as ((q + 0.5) / tw) in FP32: (q + 0.5) / tw lies at least 1 / 48 from an integer for q < 576 and
+    // tw <= 24, far above the product's rounding error, so the truncation is exact
+    const float rtw = WaveReadLaneFirst(1.0f / (float)tw);
+    // the loop runs whole waves (tw * th rounded up to 64) so a wave calls ki_color_tap on all its lanes or none, as
+    // ki_color_tap requires; lanes past tw * th compute a clamped texel and store nothing (576 is a multiple of 64, so q
+    // stays below 576 for the row formula above)
+    const int tn = tw * th, tn64 = (tn + 63) & ~63;
+    [loop] for (int q = lane; q < tn64 + (int)kf_opq_z_; q += 256) {
+        const int qy = (int)(((float)q + 0.5f) * rtw), qx = q - qy * tw;
+        const int raw_x = tx0 + qx, raw_y = ty0 + qy;
         const int rx = ki_min(raw_x, F.rw - 1), ry = ki_min(raw_y, F.rh - 1);
 #if K_COLOR
         const float4 craw = ki_color_texel(F, rx, ry);
         const KiTiledTap value = ki_tiled_tap_from_raw(F, craw);
         // the stored taps only in waves that own a pixel of this pass (a wave of halo pixels alone computed them and
         // dropped them all); the test is wave-uniform, so ki_color_tap's conversions stay outside divergent branches
-        const bool own = raw_x < own_x1 && raw_y < own_y1;
+        const bool own = q < tn && raw_x < own_x1 && raw_y < own_y1;
         [branch] if (WaveActiveAnyTrue(own)) {
             uint2 ctap;
             uint ctT;
@@ -299,8 +320,10 @@ WG_KERNEL(k_in_tiled)
 #else
         const KiTiledTap value = ki_tiled_tap_from_raw(F, kio_color(F, rx, ry));
 #endif
-        tile_cv[q] = value.cv;
-        tile_om[q] = value.om;
+        if (q < tn) {
+            tile_cv[qy * 24 + qx] = value.cv;   // the 24-wide layout the readers index
+            tile_om[qy * 24 + qx] = value.om;
+        }
     }
     wg_barrier_lds();
     if (active) {
@@ -311,7 +334,7 @@ WG_KERNEL(k_in_tiled)
         const int cx = (int)kf_R(F.jx + kf_fma((float)(2 * u + 1), hk.a_x, -0.5f));
         const int cy = (int)kf_R(F.jy + kf_fma((float)(2 * v + 1), hk.a_y, -0.5f));
         float3 A = 0.0f, lo = 0.0f, hi = 0.0f;
-        const bool all_cached = (uint)(cx - 1 - tx0) < 22u && (uint)(cy - 1 - ty0) < 22u &&
+        const bool all_cached = tw >= 3 && th >= 3 && (uint)(cx - 1 - tx0) < (uint)(tw - 2) && (uint)(cy - 1 - ty0) < (uint)(th - 2) &&
                                 cx >= 1 && cx <= F.rw - 2 && cy >= 1 && cy <= F.rh - 2;
         [branch] if (all_cached) {
             const int l0 = (cy - ty0) * 24 + (cx - tx0);
@@ -332,7 +355,7 @@ WG_KERNEL(k_in_tiled)
                 [loop] for (int ddx = -1; ddx <= 1 + (int)kf_opq_z_; ++ddx) {
                     const int rx = kio_tap(cx, ddx, 0, F.rw), ry = kio_tap(cy, ddy, 0, F.rh);
                     const int lx = rx - tx0, ly = ry - ty0;
-                    const bool cached = (uint)lx < 24u && (uint)ly < 24u;
+                    const bool cached = (uint)lx < (uint)tw && (uint)ly < (uint)th;
                     float4 cv;
                     float om;
                     [branch] if (cached) {
