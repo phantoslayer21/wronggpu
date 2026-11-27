@@ -105,11 +105,29 @@ float ki_decode(float t)
 #else
 float ki_phi_log2(float x) { return ki_log2(x); }
 #endif
+float ki_div_inrange_phi(float a, float b)
+{
+#if KI_HWMATH
+    return ki_div(a, b);
+#else
+    const uint ua = asuint(a), ub = asuint(b);
+    const uint ea = (ua >> 23) & 255u, eb = (ub >> 23) & 255u;
+    const float bs = asfloat((ub & 0x807fffffu) | 0x3f800000u);
+    float ys = rcp(bs);
+    ys = mad(mad(-bs, ys, 1.0f), ys, ys);
+    const float y = ys * asfloat((254u - eb) << 23);
+    float q = a * y;
+    q = mad(mad(-b, q, a), y, q);
+    q = mad(mad(-b, q, a), y, q);
+    [branch] if ((ea - 92u > 70u && (ua != 0u || (ub >> 31) != 0u)) || eb - 92u > 70u) q = kf_div(a, b);
+    return q;
+#endif
+}
 float ki_phi(float Y, bool hdr)
 {
     if (hdr) {
         const float Yp = kf_max(Y, 0.0f);
-        return ki_div(ki_phi_log2(kf_fma(Yp, 12.0f, 1.0f)) * kf_bits(0x3F317218u), Yp + kf_bits(0x358637BDu));
+        return ki_div_inrange_phi(ki_phi_log2(kf_fma(Yp, 12.0f, 1.0f)) * kf_bits(0x3F317218u), Yp + kf_bits(0x358637BDu));
     }
     return kf_fma(Y, 3.0f, 1.0f);
 }
