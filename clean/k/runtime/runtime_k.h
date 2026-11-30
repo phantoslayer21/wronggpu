@@ -214,7 +214,8 @@ class KRuntime {
   // runtime option k_split_wide (backend 3 only; default "e4,d4"): the split stages ("e4,d4" order, comma separated, or
   // empty); split_wide_cap_: windows the scratch holds; split_wide_[5]: the phases' FP16 scratch Z, X1, A, H, XS
   std::string split_wide_list_;
-  bool e0_mr_ = false;                  // option k_e0_mr=on: k_stage2_e0 runs as k_stage2_e0_mr (KB_MERGE_ROLL = 1)
+  bool e0_mr_ = false;                  // k_e0_mr (on unless k_e0_mr=off): k_stage2_e0 runs as k_stage2_e0_mr (KB_MERGE_ROLL = 1)
+  bool e0_mr_default_ = false;          // k_e0_mr unset: a k_stage2_e0_mr pipeline the driver refuses falls back to k_stage2_e0
   bool split_wide_order_test_ = false;  // option k_split_wide_test=order (developer builds only): W2 before W1, on purpose
   int split_wide_cap_ = 0;
   DevPtr split_wide_[5] = {0, 0, 0, 0, 0};

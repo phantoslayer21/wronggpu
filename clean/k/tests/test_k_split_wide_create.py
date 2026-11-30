@@ -116,10 +116,13 @@ class TestSplitWideCreate(unittest.TestCase):
         self.assertEqual(self.phases(got), [])
 
     def test_e0_mr_option_prepares_the_kernel(self):
-        """k_e0_mr=on lists and prepares k_stage2_e0_mr (the launch redirect is pinned in test_k_e0_options_emu); the default and off do
-        not; a bad value refuses create; a rejected k_stage2_e0_mr is fatal (an explicit option, no fallback)."""
-        self.assertIn("k_stage2_e0_mr", create("k_e0_mr=on")["prepared"])
-        self.assertNotIn("k_stage2_e0_mr", create()["prepared"])
+        """k_e0_mr is on by default: the default and k_e0_mr=on list and prepare k_stage2_e0_mr next to k_stage2_e0 (the launch redirect is
+        pinned in test_k_e0_options_emu); off does not; a bad value refuses create. A refused k_stage2_e0_mr pipeline is fatal with the
+        explicit option, and with the default falls back to k_stage2_e0 with a note."""
+        for opt in ("", "k_e0_mr=on"):
+            prepared = create(opt)["prepared"]
+            self.assertIn("k_stage2_e0_mr", prepared)
+            self.assertIn("k_stage2_e0", prepared)
         self.assertNotIn("k_stage2_e0_mr", create("k_e0_mr=off")["prepared"])
         got = create("k_e0_mr=1")
         self.assertEqual(got["created"], "0")
@@ -127,16 +130,24 @@ class TestSplitWideCreate(unittest.TestCase):
         got = create("k_e0_mr=on", ["k_stage2_e0_mr"])
         self.assertEqual(got["created"], "0")
         self.assertIn("CreateComputePipelineState(k_stage2_e0_mr", got["error"])
+        # this harness's device never passes the softmax self-check, so every create here ends there: the default's fallback shows as
+        # a create that got past the kernel preparation (the refusal is not the error) with the note
+        got = create("", ["k_stage2_e0_mr"])
+        self.assertNotIn("CreateComputePipelineState", got["error"])
+        self.assertIn("k_stage2_e0_mr refused", got["notes"])
+        self.assertIn("stage e0 runs k_stage2_e0", got["notes"])
+        self.assertEqual(got["error"], create("")["error"])
 
     def test_e0_mr_port_signature_is_checked(self):
-        """With k_e0_mr=on, create checks k_stage2_e0_mr's argument signature as it does k_stage2_e0's: a port with another
-        signature refuses create before anything is launched; without the option that port is not looked at."""
-        got = create("k_e0_mr=on", badsig=["k_stage2_e0_mr"])
-        self.assertEqual(got["created"], "0")
-        self.assertIn("k_stage2_e0_mr has another argument signature", got["error"])
-        self.assertEqual(got["launched"], {})
-        self.assertNotIn("argument signature", create("", badsig=["k_stage2_e0_mr"])["error"])
-
+        """Whenever k_e0_mr is taken (the default and on), create checks k_stage2_e0_mr's argument signature as it does k_stage2_e0's: a
+        port with another signature refuses create before anything is launched (a wrong shader set is an error, never a fallback); with
+        k_e0_mr=off that port is not looked at."""
+        for opt in ("", "k_e0_mr=on"):
+            got = create(opt, badsig=["k_stage2_e0_mr"])
+            self.assertEqual(got["created"], "0")
+            self.assertIn("k_stage2_e0_mr has another argument signature", got["error"])
+            self.assertEqual(got["launched"], {})
+        self.assertNotIn("argument signature", create("k_e0_mr=off", badsig=["k_stage2_e0_mr"])["error"])
 
 if __name__ == "__main__":
     unittest.main()
