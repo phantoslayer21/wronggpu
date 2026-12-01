@@ -258,7 +258,8 @@ void ko_ellv(uint Lp[5][3], KoAxis axx, KoAxis axy, bool unit, out float ellv[4]
             rc[r] = unit ? ko_cubic_unit(a, b, c, d, axx) : ko_cubic(a, b, c, d, axx);
         }
         [unroll] for (int i = 0; i < 2; ++i) {
-            const float val = ko_cubic(rc[i], rc[i + 1], rc[i + 2], rc[i + 3], axy);
+            const float val = unit ? ko_cubic_rsat(rc[i], rc[i + 1], rc[i + 2], rc[i + 3], axy)
+                                   : ko_cubic(rc[i], rc[i + 1], rc[i + 2], rc[i + 3], axy);
             const float w00 = ko_lw(ko_lh(Lp, i + 1, j + 1), unit), w01 = ko_lw(ko_lh(Lp, i + 1, j + 2), unit);
             const float w10 = ko_lw(ko_lh(Lp, i + 2, j + 1), unit), w11 = ko_lw(ko_lh(Lp, i + 2, j + 2), unit);
             const float lo = min(min(w00, w01), min(w10, w11));
