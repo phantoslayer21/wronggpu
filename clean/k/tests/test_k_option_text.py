@@ -51,6 +51,10 @@ class TestKOptionText(unittest.TestCase):
         self.assertIn("approx_a1_ = in_exact_;", fast)
         self.assertIn("approx_a2_ = !fast_ && compact_head_;", fast)
         self.assertIn('approx_note_ = "model K: k_mode=exact (the standard path)";', src)
+        # k_h16 (the FP16-accumulating __h stage kernels): read in the fast branch only, one assignment, off by default
+        self.assertIn('option(c, "k_h16")', fast)
+        self.assertEqual(src.count('option(c, "k_h16")'), 1)
+        self.assertEqual(src.count("h16_ = kh;"), 1)
         # the approximation flags start off: without k_mode / k_approx nothing turns them on
         with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.h"), encoding="utf-8") as f:
             hdr = f.read()
@@ -58,6 +62,7 @@ class TestKOptionText(unittest.TestCase):
         self.assertIn("bool approx_a2_ = false;", hdr)
         self.assertEqual(src.count("approx_a1_ = true;"), 1)   # only the explicit k_approx=a1 item
         self.assertEqual(src.count("approx_a2_ = true;"), 1)
+        self.assertIn("std::string h16_;", hdr)
 
     def test_k_mode_line_wording(self):
         """The front end's K mode line (clean/runtime/interop/backend.cpp) names the default as the standard path and an

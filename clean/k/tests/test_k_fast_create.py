@@ -92,3 +92,47 @@ class TestFastCreate(unittest.TestCase):
         got = create("k_mode=exact")
         self.assertIn("k_stage2_e0", got["prepared"])
         self.assertIn("k_stage2_e1", got["prepared"])
+
+    def test_k_h16_option_prepares_the_h_kernels_in_fast_only(self):
+        h = ("k_stage2_e1__h", "k_stage2_e0__h", "k_stage2_d0_hp__h")
+        got = create("k_mode=fast;k_h16=e1,e0,d0")
+        for k in h:
+            self.assertIn(k, got["prepared"])
+        self.assertIn("model K: k_h16=e1,e0,d0 (FP16-accumulating network stages", got["notes"])
+        self.assertEqual([k for k in create("k_mode=fast;k_h16=e1")["prepared"] if k.endswith("__h")], ["k_stage2_e1__h"])
+        for opt in ("", "k_mode=exact;k_h16=e1,e0,d0", "k_h16=e1", "k_approx=a1,a2;k_h16=e1", "k_mode=fast;k_h16=e1,e9",
+                    "k_mode=fast;k_h16=e1,", "k_mode=fast;k_h16=e1;k_approx=a2"):
+            with self.subTest(opt=opt):
+                got = create(opt)
+                self.assertEqual([k for k in got["prepared"] if k.endswith("__h")], [])
+                self.assertNotIn("k_h16=", got["notes"])
+        got = create("k_mode=fast;k_h16=e1", ["k_stage2_e1__h"])
+        self.assertEqual(got["created"], "0")
+        self.assertIn("CreateComputePipelineState(k_stage2_e1__h", got["error"])
+
+    def test_k_h16_follows_the_shader_set(self):
+        pre = ("k_stage2_e1__h", "k_stage2_e0__h", "k_stage2_d0_hp__h")
+        got = create("k_mode=fast;k_h16=e1,e0,d0", drop=pre)
+        self.assertNotIn("has no port", got["error"])
+        self.assertEqual([k for k in got["prepared"] if k.endswith("__h")], [])
+        self.assertIn("model K: k_h16=none", got["notes"])
+        for s, k in (("e1", "k_stage2_e1__h"), ("e0", "k_stage2_e0__h"), ("d0", "k_stage2_d0_hp__h")):
+            self.assertIn("%s runs its Fast kernel (no %s in this build)" % (s, k), got["notes"])
+        self.assertEqual(got["error"], create("k_mode=fast", drop=pre)["error"])
+
+    def test_k_h16_d0_needs_the_compact_head(self):
+        got = create("k_mode=fast;k_head=full;k_h16=e1,d0")
+        self.assertEqual([k for k in got["prepared"] if k.endswith("__h")], ["k_stage2_e1__h"])
+        self.assertIn("model K: k_h16=e1 (FP16-accumulating network stages", got["notes"])
+        self.assertIn("d0 runs its Fast kernel (d0's __h form needs the compact head", got["notes"])
+        self.assertIn("model K: k_h16=none", create("k_mode=fast;k_head=full;k_h16=d0")["notes"])
+
+    def test_k_h16_ports_signature(self):
+        for opt, port in (("k_mode=fast;k_h16=e1", "k_stage2_e1__h"), ("k_mode=fast;k_h16=e0", "k_stage2_e0__h"),
+                          ("k_mode=fast;k_h16=d0", "k_stage2_d0_hp__h")):
+            with self.subTest(port=port):
+                got = create(opt, badsig=[port])
+                self.assertEqual(got["created"], "0")
+                self.assertIn(port + " has another argument signature", got["error"])
+                self.assertEqual(got["launched"], {})
+        self.assertNotIn("argument signature", create("k_mode=fast", badsig=["k_stage2_e1__h"])["error"])

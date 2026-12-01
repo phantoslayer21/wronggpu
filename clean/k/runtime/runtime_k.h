@@ -73,6 +73,7 @@ class KRuntime {
   // manifest has no port of (comma list; empty: every kernel is ported). Valid after create's option parsing.
   std::vector<std::string> d3d12_kernels() const;
   std::string d3d12_missing() const;
+  std::map<std::string, std::string> d3d12_manifest(bool* ok = nullptr) const;  // dx12/manifest.json: port -> code object
   // Test path (wg_rt_upload_inputs / wg_rt_upload_inputs_rgba): dense colour float32 of `channels` values per pixel (3:
   // RGB, the alpha is 1 as for a colour without an alpha channel; 4: RGBA, the alpha as given), depth, motion (render
   // pixels) into the own input buffers. The output alpha follows the colour's alpha (issue #26).
@@ -191,6 +192,15 @@ class KRuntime {
   // ("a1": the tiled input stage on the transcendental unit, kernels kx/k_in_tiled*__a1)
   bool approx_a1_ = false;
   bool approx_a2_ = false;  // "a2": the output stage (k_out_color, k_out_pixel_c) with KO_APPROX, kernels *__a2
+  // k_h16 (k_mode=fast on the native D3D12 device only; default empty = off): a comma list of stages (e1, e0, d0) whose
+  // stage kernel runs its __h form, the FP16-accumulating product classes of HIP's network=fused16 (k_block.hlsl KB_F16;
+  // not bit-exact, not in the softmax self-check)
+  // (after h16_resolve, backend 3: the effective list, only stages whose __h port the build has; d0 only with the compact
+  // head).
+  std::string h16_;
+  bool h16_on(const char* stage) const;
+  void h16_resolve();
+  void h16_drop(const char* stage);
   std::string approx_note_;  // the note of create when k_approx is set
   // " k_approx=a1[,a2]" for the kernels line, or empty
   std::string approx_tag() const {

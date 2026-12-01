@@ -392,6 +392,20 @@ std::string stage_kernel_base(const KStageInfo& st, bool f16, bool has_y, int nw
 // is refused with k_fast=1 or k_fast_in=1), k_expo_rule (spec, the default: spec 42 draft 3 section 4, E_cur = the
 // game's exposure or 1, E_aux = the auto-exposure value; v051: opt-in, for A/B only, the 0.5.1 rule E_cur = E_aux =
 // the auto-exposure value when it runs).
+// k_h16: a comma list of the stages that have an __h kernel (clean/k/dx12/kernels/k_block.hlsl), no empty item
+bool k_h16_list_ok(const std::string& v) {
+  static const char* const kH16Stages[] = {"e1", "e0", "d0"};
+  for (size_t a = 0; a <= v.size();) {
+    size_t b = v.find(',', a);
+    if (b == std::string::npos) b = v.size();
+    const std::string item = v.substr(a, b - a);
+    if (std::find_if(std::begin(kH16Stages), std::end(kH16Stages), [&](const char* s) { return item == s; }) ==
+        std::end(kH16Stages))
+      return false;
+    a = b + 1;
+  }
+  return true;
+}
 // whether key= appears in the runtime options or WG_RUNTIME_OPTIONS (also with an empty value)
 bool option_given(const WgRtConfig& c, const std::string& key) {
   const char* env = std::getenv("WG_RUNTIME_OPTIONS");
@@ -572,6 +586,10 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (c.backend == 3) {
         approx_a1_ = in_exact_;
         approx_a2_ = !fast_ && compact_head_;
+        // k_h16 (Fast only, default off): the stages whose stage kernel runs its FP16-accumulating __h form
+        const std::string kh = option(c, "k_h16");
+        if (!kh.empty() && k_h16_list_ok(kh)) h16_ = kh;
+        else if (!kh.empty()) left += "; k_h16 ignored (a comma list of the stages e1, e0, d0)";
         if (!approx_a1_) left += "; a1 not taken (the fast input stage was chosen)";
         if (!approx_a2_) left += fast_ ? "; a2 not taken (k_fast=1)" : "; a2 not taken (k_head=full)";
       } else {
@@ -703,6 +721,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // the game keeps its own upscaler: there is no HIP route in a game).
   if (c.backend == 3) {
     if (!options_ok_direct()) return false;
+    h16_resolve();  // k_h16: only the stages whose __h port this build has (before the mandatory list below)
     const std::string missing = d3d12_missing();
     if (!missing.empty()) return fail("model K: the D3D12 build has no port of " + missing);
   }
@@ -760,6 +779,11 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       const std::string kernel = std::string(one ? "k_stage_" : "k_stage2_") + name + (st.head ? "_hp" : "");
       if (!dev_->require_d3d12_port(kernel, st.head ? "s184:p19.b32,p,p,p" : "s184:p19.b32,p")) return dfail();
       if (c.backend == 3 && one && !dev_->require_d3d12_port(kernel + "__rodd", "s184:p19.b32,p")) return dfail();
+      // k_h16: the stage's __h ports take the twin's arguments
+      if (h16_on(name)) {
+        const char* sig = st.head ? "s184:p19.b32,p,p,p" : "s184:p19.b32,p";
+        if (!dev_->require_d3d12_port(kernel + "__h", sig)) return dfail();
+      }
       const auto& weight = blobs_.at(name);
       std::vector<uint8_t> compact;
       if (st.head) {
@@ -1232,7 +1256,69 @@ bool KRuntime::smx_select(int backend, const std::string& hook) {
 std::string KRuntime::stage_kernel(const std::string& k, const char* stage) const {
   // e0, e1 and d0 mix with fixed weights (no softmax): no __rodd form
   const bool softmax = std::strcmp(stage, "e0") != 0 && std::strcmp(stage, "e1") != 0 && std::strcmp(stage, "d0") != 0;
-  return smx_rodd_ && softmax ? k + "__rodd" : k;
+  if (smx_rodd_ && softmax) return k + "__rodd";
+  if (!h16_on(stage) || k.compare(0, 8, "k_stagew") == 0) return k;
+  // k_h16 (Fast): the stage's __h form
+  return k + "__h";
+}
+
+// k_h16 on the native D3D12 device: the effective stage list. A stage keeps its __h kernel only where this build's manifest
+// has it (a shader set from before the __h ports is not an error: the stage runs its Fast kernel, said in a note); d0 has
+// a compact-head form only (k_head=full keeps d0 on k_stage2_d0_hidden). The note names the effective list.
+void KRuntime::h16_resolve() {
+  if (h16_.empty()) return;
+  const std::map<std::string, std::string> co = d3d12_manifest();
+  const auto has = [&](const char* k) {
+    const auto it = co.find(k);
+    return it != co.end() && it->second == "k_block.co";
+  };
+  const std::string given = h16_;
+  std::string left;
+  h16_.clear();
+  for (const char* s : {"e1", "e0", "d0"}) {
+    bool listed = false;
+    for (size_t a = 0; a < given.size();) {
+      size_t b = given.find(',', a);
+      if (b == std::string::npos) b = given.size();
+      listed = listed || given.compare(a, b - a, s) == 0;
+      a = b + 1;
+    }
+    if (!listed) continue;
+    bool ok = false;
+    if (std::strcmp(s, "e1") == 0) {
+      ok = has("k_stage2_e1__h");
+      if (!ok) left += "; e1 runs its Fast kernel (no k_stage2_e1__h in this build)";
+    } else if (std::strcmp(s, "e0") == 0) {
+      ok = has("k_stage2_e0__h");
+      if (!ok) left += "; e0 runs its Fast kernel (no k_stage2_e0__h in this build)";
+    } else if (!compact_head_) {
+      left += "; d0 runs its Fast kernel (d0's __h form needs the compact head, k_head=compact)";
+    } else {
+      ok = has("k_stage2_d0_hp__h");
+      if (!ok) left += "; d0 runs its Fast kernel (no k_stage2_d0_hp__h in this build)";
+    }
+    if (ok) h16_ += (h16_.empty() ? "" : ",") + std::string(s);
+  }
+  notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: k_h16=") + (h16_.empty() ? "none" : h16_) +
+            " (FP16-accumulating network stages, k_mode=fast)" + left;
+}
+
+void KRuntime::h16_drop(const char* stage) {
+  std::string kept;
+  for (const char* s : {"e1", "e0", "d0"})
+    if (std::strcmp(s, stage) != 0 && h16_on(s)) kept += (kept.empty() ? "" : ",") + std::string(s);
+  h16_ = kept;
+}
+
+// the stages of k_h16 (stages with an __h form: k_h16_list_ok)
+bool KRuntime::h16_on(const char* stage) const {
+  for (size_t a = 0; a < h16_.size();) {
+    size_t b = h16_.find(',', a);
+    if (b == std::string::npos) b = h16_.size();
+    if (h16_.compare(a, b - a, stage) == 0) return true;
+    a = b + 1;
+  }
+  return false;
 }
 
 bool KRuntime::launch(const char* kernel, unsigned grid, unsigned block, void* a0, void* a1, void* a2, void* a3,
@@ -1353,6 +1439,7 @@ bool KRuntime::network(int f, const std::function<bool(const char*)>& after) {
       const char* k0 = compact_head_ ? (f16_ ? "k_stage2h_d0_hp" : "k_stage2_d0_hp")
                                      : (f16_ ? "k_stage2h_d0_hidden" : "k_stage2_d0_hidden");
       if (compact_head_ && !f16_ && d0_compact_head_) {
+        if (h16_on("d0")) k0 = "k_stage2_d0_hp__h";  // k_h16 (Fast): the compact head stage's FP16-accumulating form
         if (!launch(k0, grid, kThreads, &p, &hidden, &narrow_bias_.at(st.name), &d0_compact_head_)) return false;
       } else if (!launch(k0, grid, kThreads, &p, &hidden)) {
         return false;
@@ -1796,6 +1883,10 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
       else if (ng) k = "k_stagew" + std::to_string(ng) + "_" + n;
       else k = (n == "e0" || n == "e1" ? "k_stage2_" : "k_stage_") + n;   // d1: k_stage_d1 (stage_kernel_base)
       if (std::find(v.begin(), v.end(), k) == v.end()) v.push_back(k);
+      // k_h16 (Fast): the stage's FP16-accumulating kernel (d0: the compact head's)
+      if (h16_on(st.name) && !ng && (!st.head || compact_head_)) {
+        if (std::find(v.begin(), v.end(), k + "__h") == v.end()) v.push_back(k + "__h");
+      }
       // the round-to-odd form the create-time self-check can select (KRuntime::smx_select)
       if (!st.head && n != "e0" && n != "e1" && std::find(v.begin(), v.end(), k + "__rodd") == v.end())
         v.push_back(k + "__rodd");
@@ -1812,20 +1903,30 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
   return v;
 }
 
-std::string KRuntime::d3d12_missing() const {
+// <build>/dx12/manifest.json: port name -> the code object it stands for (empty when the file is missing or unreadable;
+// *ok says which)
+std::map<std::string, std::string> KRuntime::d3d12_manifest(bool* ok) const {
   const std::string path = join(build_dir_, "dx12/manifest.json");
   std::vector<char> bytes;
   wgc::Json m;
   std::string jerr;
-  if (!wg_read_file(path, &bytes) || !wgc::parse_json(std::string(bytes.begin(), bytes.end()), m, jerr))
-    return "any kernel (" + path + " missing or unreadable)";
-  std::map<std::string, std::string> co;  // port name -> the code object it stands for
+  std::map<std::string, std::string> co;
+  const bool read = wg_read_file(path, &bytes) && wgc::parse_json(std::string(bytes.begin(), bytes.end()), m, jerr);
+  if (ok) *ok = read;
+  if (!read) return co;
   if (const auto* ks = m.find("kernels"); ks && ks->is_array())
     for (const auto& k : ks->items) {
       const auto* n = k.find("name");
       const auto* c = k.find("co");
       if (n && n->is_string() && c && c->is_string()) co[n->text] = c->text;
     }
+  return co;
+}
+
+std::string KRuntime::d3d12_missing() const {
+  bool read = false;
+  const std::map<std::string, std::string> co = d3d12_manifest(&read);  // port name -> the code object it stands for
+  if (!read) return "any kernel (" + join(build_dir_, "dx12/manifest.json") + " missing or unreadable)";
   std::string missing;
   for (const std::string& k : d3d12_kernels()) {
     auto it = co.find(k);
@@ -1871,7 +1972,7 @@ const char* KRuntime::kernels() {
                   " legacy_color_launches=" + std::to_string(legacy_color_launches_) +
                   " legacy_base_launches=" + std::to_string(legacy_base_launches_) +
                   (fast_ ? " k_fast=1" : "") + (expo_v051_ ? " k_expo_rule=v051" : "") +
-                  smx_note_ + (split_m_ ? " split=m" : "") + approx_tag() + " hidden=fused_d0" + std::string(" head=") +
+                  smx_note_ + (split_m_ ? " split=m" : "") + approx_tag() + (h16_.empty() ? std::string() : " k_h16=" + h16_) + " hidden=fused_d0" + std::string(" head=") +
                   (compact_head_ ? "compact" : "full") +
                   " base=" + std::to_string(Bw_) + "x" + std::to_string(Bh_) +
                   " hdr=" + (hdr_ ? "1" : "0") + " mv=render" +
