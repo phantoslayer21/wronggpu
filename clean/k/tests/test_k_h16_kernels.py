@@ -165,11 +165,11 @@ int main() {
         T.compiler()[1]([str(source)], str(exe), [T.RUNTIME])
         got = subprocess.check_output([str(exe)], text=True).split()
         want_sat = ["7e"] * 6 + ["fe", "7e", "ff", "ff", "fe", "ff", "38", "b8", "00", "80"]
+        want_act = ["80", "80", "9e", "00", "7e", "7e", "7e", "00"]
         self.assertEqual(got[:16], want_sat)
         self.assertEqual(got[16:32], want_sat)
         self.assertEqual(got[32:40], ["61", "00", "e1", "00", "00", "00", "00", "00"])
-        for byte_hex in got[40:48]:
-            self.assertNotIn(byte_hex, ("7f", "ff"), "activation overflowed E4M3: %s" % got[40:48])
+        self.assertEqual(got[40:48], want_act)
 
     def test_fp8_stage_quantized_bounds_prevent_e4m3_overflow(self):
         # Compile fp8_stage from runtime_k.cpp on synthetic fixed-mixing stage blobs where unquantized bounds

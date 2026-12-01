@@ -182,10 +182,11 @@ float blob_h(const std::vector<uint8_t>& b, size_t off, size_t i) {
 // largest k with m 2^k <= 448 (m > 0, finite)
 int fit448(double m) { return (int)std::floor(std::log2(448.0 / m)); }
 // The FP8 data of stage s from its FP16 blob. Scales (k_block8.h "Scales"): weights by the largest power of two
-// that keeps them <= 448; n unscaled (|n_c| <= 1.225 |g1_c|, covering subnormal f16(x^2) = 2^-24); v and z by
-// worst-case bounds over the E4M3-quantized operands so v_cvt_pk_fp8_f32 stays <= 448 without per-element clamps in
-// the attention loops; a unscaled and saturated at +-448; h 2^1 (capped at 440 by Hs).
-F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob) {
+// that keeps them <= 448; n unscaled; a unscaled and saturated at +-448 on D3D12; h 2^1 (capped at 440 by Hs).
+// When quantized_bounds is true (native D3D12 k_f8), n uses the 1.225 subnormal norm bound and v/z use worst-case
+// bounds over the E4M3-quantized operands so v_cvt_pk_fp8_f32 stays <= 448 without per-element clamps in the attention
+// loops; HIP keeps quantized_bounds=false so its existing scale calculation is unchanged.
+F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob, bool quantized_bounds = true) {
   F8Stage r;
   const StageSec sec = stage_sections(s);
   const BlockSec bs = block_sections(s);
@@ -196,8 +197,8 @@ F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob) {
     for (size_t i = 0; i < n; ++i) m = std::max(m, (double)std::fabs(blob_h(blob, off, i)));
     return m;
   };
-  constexpr double kNormBound = 1.225;     // max |x * f16(rsqrt(f16(x^2)))| over all finite FP16 is 1.22461 (0x0ce6)
-  constexpr double kSumHeadroom = 1.0001;  // FP32 WMMA accumulation rounding headroom over <= 64 terms
+  const double norm_bound = quantized_bounds ? 1.225 : 1.0;  // max |x * f16(rsqrt(f16(x^2)))| over finite FP16 is 1.22461
+  constexpr double kSumHeadroom = 1.0001;                    // FP32 WMMA accumulation rounding headroom over <= 64 terms
   std::vector<double> g1(C), g1q(C);
   double g1max = 0;
   for (size_t c = 0; c < C; ++c) g1max = std::max(g1max, g1[c] = std::fabs(blob_h(blob, blk + bs.g1, c)));
@@ -217,7 +218,7 @@ F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob) {
       }
       bv = std::max(bv, row);
     }
-  bv *= kNormBound;
+  bv *= norm_bound;
   double rm = 0, mmax = 0;
   if (s.fixed)
     for (size_t t = 0; t < H * 64; ++t) {
@@ -233,52 +234,54 @@ F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob) {
   for (double v : {g1max, wvmax, bv, wo, w1, w2})
     if (!std::isfinite(v) || v <= 0) return r.why = "weights not finite or all zero", r;
   if (s.fixed && (!std::isfinite(rm) || rm <= 0)) return r.why = "mixing matrix not finite or zero", r;
-  if (s.fixed && kNormBound * g1max >= 448.0) return r.why = "|g1| >= 448", r;
-  for (size_t c = 0; c < C; ++c) g1q[c] = e4m3_value(fp8_encode(std::min(448.0, kNormBound * g1[c])));
+  if (s.fixed && norm_bound * g1max >= 448.0) return r.why = "|g1| >= 448", r;
+  for (size_t c = 0; c < C; ++c) g1q[c] = e4m3_value(fp8_encode(std::min(448.0, norm_bound * g1[c])));
   int kv = s.fixed ? fit448(std::max(bv, wvmax)) : 0;
   const int km = s.fixed ? fit448(mmax) : 0;
   const int kpv = fit448(bv);
   int kz = fit448(s.fixed ? rm * bv : bv);
-  if (s.fixed) {
-    auto eval_av_max = [&](int k) {
-      double mx = 0;
-      for (size_t hd = 0; hd < H; ++hd)
-        for (size_t j = 0; j < 32; ++j) {
-          double row = 0;
-          const size_t ct = j / 16;
-          for (size_t c = 0; c < C; ++c) {
-            const size_t kt = c / 16, hh = (c % 16) / 8, e = c % 8;
-            const size_t tile = hd * QKV * 2 * KT + (QKV - 1) * 2 * KT + ct * KT + kt;
-            const double w = std::fabs(blob_h(blob, blk + bs.qkv, tile * 256 + (j % 16 + 16 * hh) * 8 + e));
-            row += e4m3_value(fp8_encode(std::ldexp(w, k))) * g1q[c];
+  if (quantized_bounds) {
+    if (s.fixed) {
+      auto eval_av_max = [&](int k) {
+        double mx = 0;
+        for (size_t hd = 0; hd < H; ++hd)
+          for (size_t j = 0; j < 32; ++j) {
+            double row = 0;
+            const size_t ct = j / 16;
+            for (size_t c = 0; c < C; ++c) {
+              const size_t kt = c / 16, hh = (c % 16) / 8, e = c % 8;
+              const size_t tile = hd * QKV * 2 * KT + (QKV - 1) * 2 * KT + ct * KT + kt;
+              const double w = std::fabs(blob_h(blob, blk + bs.qkv, tile * 256 + (j % 16 + 16 * hh) * 8 + e));
+              row += e4m3_value(fp8_encode(std::ldexp(w, k))) * g1q[c];
+            }
+            mx = std::max(mx, row);
           }
-          mx = std::max(mx, row);
+        return mx;
+      };
+      double av_max = eval_av_max(kv);
+      while (kv > -30 && av_max * kSumHeadroom > 448.0) av_max = eval_av_max(--kv);
+      if (av_max * kSumHeadroom > 448.0) return r.why = "quantized v exceeds 448", r;
+      const double vq_max = e4m3_value(fp8_encode(std::min(448.0, av_max * kSumHeadroom)));
+      double rmq = 0;
+      for (size_t t = 0; t < H * 64; ++t) {
+        double row = 0;
+        for (size_t k = 0; k < 64; ++k) {
+          const double m = std::fabs(blob_h(blob, blk + bs.mix, t * 64 + k));
+          row += e4m3_value(fp8_encode(std::ldexp(m, km)));
         }
-      return mx;
-    };
-    double av_max = eval_av_max(kv);
-    while (kv > -30 && av_max * kSumHeadroom > 448.0) av_max = eval_av_max(--kv);
-    if (av_max * kSumHeadroom > 448.0) return r.why = "quantized v exceeds 448", r;
-    const double vq_max = e4m3_value(fp8_encode(std::min(448.0, av_max * kSumHeadroom)));
-    double rmq = 0;
-    for (size_t t = 0; t < H * 64; ++t) {
-      double row = 0;
-      for (size_t k = 0; k < 64; ++k) {
-        const double m = std::fabs(blob_h(blob, blk + bs.mix, t * 64 + k));
-        row += e4m3_value(fp8_encode(std::ldexp(m, km)));
+        rmq = std::max(rmq, row);
       }
-      rmq = std::max(rmq, row);
-    }
-    if (vq_max <= 0 || rmq <= 0) return r.why = "quantized weights underflowed", r;
-    const double az_max = vq_max * rmq * kSumHeadroom;
-    kz = kv + km + fit448(az_max);
-    while (std::ldexp(az_max, kz - kv - km) > 448.0) --kz;
-  } else {
-    const double vq_max = e4m3_value(fp8_encode(std::min(448.0, std::ldexp(bv, kpv))));
-    if (vq_max > 0) {
-      const double az_max = vq_max * 273.0 * kSumHeadroom;
-      kz = kpv + 8 + fit448(az_max);
-      while (std::ldexp(az_max, kz - kpv - 8) > 448.0) --kz;
+      if (vq_max <= 0 || rmq <= 0) return r.why = "quantized weights underflowed", r;
+      const double az_max = vq_max * rmq * kSumHeadroom;
+      kz = kv + km + fit448(az_max);
+      while (std::ldexp(az_max, kz - kv - km) > 448.0) --kz;
+    } else {
+      const double vq_max = e4m3_value(fp8_encode(std::min(448.0, std::ldexp(bv, kpv))));
+      if (vq_max > 0) {
+        const double az_max = vq_max * 273.0 * kSumHeadroom;
+        kz = kpv + 8 + fit448(az_max);
+        while (std::ldexp(az_max, kz - kpv - 8) > 448.0) --kz;
+      }
     }
   }
   const int ko = fit448(wo), k1 = fit448(w1), k2 = fit448(w2), kh = 1;
@@ -659,7 +662,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (c.backend == 3) {
         approx_a1_ = in_exact_;
         approx_a2_ = !fast_ && compact_head_;
-        const std::string kh = option_given(c, "k_h16") ? option(c, "k_h16") : "e1,e0,d0";
+        h16_default_ = !option_given(c, "k_h16");
+        const std::string kh = h16_default_ ? "e1,e0,d0" : option(c, "k_h16");
         h16_asked_ = kh.empty() || kh == "none" || k_h16_list_ok(kh);
         if (h16_asked_ && kh != "none") h16_ = kh;
         if (!h16_asked_) left += "; k_h16 ignored (none or a comma list of the stages e1, e0, d0, d1, e2, d2, e3, d3)";
@@ -822,11 +826,11 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     if (b.empty()) return fail("model K: " + e);
     if (b.size() != k_stage_blob_bytes(s)) return fail(std::string("model K: blob size of stage ") + s.name);
     if (f8_ && std::find(f8stages_.begin(), f8stages_.end(), s.name) != f8stages_.end()) {
-      F8Stage f8 = fp8_stage(s, b);
+      F8Stage f8 = fp8_stage(s, b, false);
       if (f8.why.empty()) f8data_[s.name] = std::move(f8);
       else f8why_ += std::string(" ") + s.name + ":" + f8.why;
-    } else if (f8d_on(s.name)) {  // k_f8 (D3D12 Fast): the same FP8 data; a stage fp8_stage refuses keeps its __h kernel
-      F8Stage f8 = fp8_stage(s, b);
+    } else if (f8d_on(s.name)) {  // k_f8 (D3D12 Fast): native quantized-bound FP8 data; refused stages keep __h
+      F8Stage f8 = fp8_stage(s, b, true);
       if (f8.why.empty()) {
         f8data_[s.name] = std::move(f8);
       } else {
@@ -972,8 +976,33 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // the native device prepares (loads, verifies and compiles) every kernel this context can select now: a missing or
   // corrupt shader fails create here, not at the first frame
   if (c.backend == 3) {
-    for (const std::string& k : d3d12_kernels())
-      if (!dev_->prepare(k)) return dfail();
+    for (const std::string& k : d3d12_kernels()) {
+      if (dev_->prepare(k)) continue;
+      // Default k_h16 (unset in Fast) is an optimisation: if a driver refuses one of its __h pipelines, drop that
+      // stage back to the stock kernel instead of failing create.
+      const FastStage* refused = nullptr;
+      if (h16_default_) {
+        for (const FastStage& s : kFastStages) {
+          const std::string base = s.kernel;
+          if (k == base + "__h" || (s.kind != FastStageKind::Fixed && k == base + "__rodd__h")) {
+            refused = &s;
+            break;
+          }
+        }
+      }
+      if (refused) {
+        if (h16_on(refused->name)) {
+          if (f8d_on(refused->name))
+            f8_left_ += std::string("; ") + refused->name + " stays without FP8 (its __h form was left, " + k + " refused)";
+          h16_drop(refused->name);
+          h16_left_ += std::string("; ") + refused->name + " runs its Fast kernel (" + k + " refused)";
+          notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: ") + k + " refused (" + dev_->err() +
+                    "); stage " + refused->name + " runs its Fast kernel";
+        }
+        continue;
+      }
+      return dfail();
+    }
     prepared_ = true;
     // Pipeline refusals can change which stages keep their __h or __q forms.
     if (h16_asked_)

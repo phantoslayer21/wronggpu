@@ -203,6 +203,7 @@ class KRuntime {
   void h16_drop(const char* stage);
   // k_h16 extends approx_note_ after pipeline preparation with the effective list and any fallback reasons.
   bool h16_asked_ = false;
+  bool h16_default_ = false;  // k_h16 unset in Fast: refused default __h pipelines fall back to stock kernels
   std::string h16_left_;
   // k_f8 (k_mode=fast on the native D3D12 device only; default empty = off): a comma list of stages (e1, e0, d0) whose
   // stage kernel runs its __q form, the __h form plus HIP's FP8 products (network=fused8 classes, k_block.hlsl KB_F8; the

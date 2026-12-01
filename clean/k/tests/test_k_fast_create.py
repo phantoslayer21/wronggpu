@@ -184,6 +184,26 @@ class TestFastCreate(unittest.TestCase):
         self.assertEqual(got["created"], "0")
         self.assertIn("CreateComputePipelineState(k_stage2_e1__h", got["error"])
 
+    def test_default_fast_h16_refusal_falls_back_to_stock_kernel(self):
+        got = create("k_mode=fast", fails=("k_stage2_e1__h",), frame=True)
+        self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
+        self.assertIn("; k_h16=e0,d0 (", got["notes"])
+        self.assertIn("k_stage2_e1__h refused", got["notes"])
+        self.assertIn("k_stage2_e1", got["launched"])
+        self.assertNotIn("k_stage2_e1__h", got["launched"])
+
+        got = create("k_mode=fast", fails=("k_stage2_e0__h",), frame=True)
+        self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
+        self.assertIn("; k_h16=e1,d0 (", got["notes"])
+        self.assertIn("k_stage2_e0", got["launched"])
+        self.assertNotIn("k_stage2_e0__h", got["launched"])
+
+        got = create("k_mode=fast", fails=("k_stage2_d0_hp__h",), frame=True)
+        self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
+        self.assertIn("; k_h16=e1,e0 (", got["notes"])
+        self.assertIn("k_stage2_d0_hp", got["launched"])
+        self.assertNotIn("k_stage2_d0_hp__h", got["launched"])
+
     def test_k_h16_follows_the_shader_set(self):
         pre = ("k_stage2_e1__h", "k_stage2_e0__h", "k_stage2_d0_hp__h")
         got = create("k_mode=fast;k_h16=e1,e0,d0", drop=pre)
