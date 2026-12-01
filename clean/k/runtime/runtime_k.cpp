@@ -181,9 +181,10 @@ float blob_h(const std::vector<uint8_t>& b, size_t off, size_t i) {
 }
 // largest k with m 2^k <= 448 (m > 0, finite)
 int fit448(double m) { return (int)std::floor(std::log2(448.0 / m)); }
-// The FP8 data of stage s (e0, e1, d1 or d0) from its FP16 blob. Scales (k_block8.h "Scales"): weights by the largest
-// power of two that keeps them <= 448; n unscaled (|n_c| <= |g1_c|); v by the bound |v_j| <= sum_c |Wv_jc| |g1_c|;
-// z by its bound (fixed mixing: max_t sum_s |M_ts| times v's; softmax: v's); a unscaled and clamped at 448; h 2^1.
+// The FP8 data of stage s from its FP16 blob. Scales (k_block8.h "Scales"): weights by the largest power of two
+// that keeps them <= 448; n unscaled (|n_c| <= 1.225 |g1_c|, covering subnormal f16(x^2) = 2^-24); v and z by
+// worst-case bounds over the E4M3-quantized operands so v_cvt_pk_fp8_f32 stays <= 448 without per-element clamps in
+// the attention loops; a unscaled and saturated at +-448; h 2^1 (capped at 440 by Hs).
 F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob) {
   F8Stage r;
   const StageSec sec = stage_sections(s);
@@ -195,7 +196,9 @@ F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob) {
     for (size_t i = 0; i < n; ++i) m = std::max(m, (double)std::fabs(blob_h(blob, off, i)));
     return m;
   };
-  std::vector<double> g1(C);
+  constexpr double kNormBound = 1.225;     // max |x * f16(rsqrt(f16(x^2)))| over all finite FP16 is 1.22461 (0x0ce6)
+  constexpr double kSumHeadroom = 1.0001;  // FP32 WMMA accumulation rounding headroom over <= 64 terms
+  std::vector<double> g1(C), g1q(C);
   double g1max = 0;
   for (size_t c = 0; c < C; ++c) g1max = std::max(g1max, g1[c] = std::fabs(blob_h(blob, blk + bs.g1, c)));
   // v: tile (head hd, ct, kt) of the qkv section, B layout: lane l = column j % 16 + 16 hh, element e = channel
@@ -214,7 +217,7 @@ F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob) {
       }
       bv = std::max(bv, row);
     }
-  bv *= 1.01;  // |x r| <= 1 up to the FP16 roundings of s and r
+  bv *= kNormBound;
   double rm = 0, mmax = 0;
   if (s.fixed)
     for (size_t t = 0; t < H * 64; ++t) {
@@ -230,10 +233,55 @@ F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob) {
   for (double v : {g1max, wvmax, bv, wo, w1, w2})
     if (!std::isfinite(v) || v <= 0) return r.why = "weights not finite or all zero", r;
   if (s.fixed && (!std::isfinite(rm) || rm <= 0)) return r.why = "mixing matrix not finite or zero", r;
-  if (s.fixed && 1.01 * g1max >= 448.0) return r.why = "|g1| >= 448", r;
-  const int kv = s.fixed ? fit448(std::max(bv, wvmax)) : 0, km = s.fixed ? fit448(mmax) : 0;
-  const int kpv = fit448(bv), kz = fit448(s.fixed ? rm * bv : bv), ko = fit448(wo), k1 = fit448(w1),
-            k2 = fit448(w2), kh = 1;
+  if (s.fixed && kNormBound * g1max >= 448.0) return r.why = "|g1| >= 448", r;
+  for (size_t c = 0; c < C; ++c) g1q[c] = e4m3_value(fp8_encode(std::min(448.0, kNormBound * g1[c])));
+  int kv = s.fixed ? fit448(std::max(bv, wvmax)) : 0;
+  const int km = s.fixed ? fit448(mmax) : 0;
+  const int kpv = fit448(bv);
+  int kz = fit448(s.fixed ? rm * bv : bv);
+  if (s.fixed) {
+    auto eval_av_max = [&](int k) {
+      double mx = 0;
+      for (size_t hd = 0; hd < H; ++hd)
+        for (size_t j = 0; j < 32; ++j) {
+          double row = 0;
+          const size_t ct = j / 16;
+          for (size_t c = 0; c < C; ++c) {
+            const size_t kt = c / 16, hh = (c % 16) / 8, e = c % 8;
+            const size_t tile = hd * QKV * 2 * KT + (QKV - 1) * 2 * KT + ct * KT + kt;
+            const double w = std::fabs(blob_h(blob, blk + bs.qkv, tile * 256 + (j % 16 + 16 * hh) * 8 + e));
+            row += e4m3_value(fp8_encode(std::ldexp(w, k))) * g1q[c];
+          }
+          mx = std::max(mx, row);
+        }
+      return mx;
+    };
+    double av_max = eval_av_max(kv);
+    while (kv > -30 && av_max * kSumHeadroom > 448.0) av_max = eval_av_max(--kv);
+    if (av_max * kSumHeadroom > 448.0) return r.why = "quantized v exceeds 448", r;
+    const double vq_max = e4m3_value(fp8_encode(std::min(448.0, av_max * kSumHeadroom)));
+    double rmq = 0;
+    for (size_t t = 0; t < H * 64; ++t) {
+      double row = 0;
+      for (size_t k = 0; k < 64; ++k) {
+        const double m = std::fabs(blob_h(blob, blk + bs.mix, t * 64 + k));
+        row += e4m3_value(fp8_encode(std::ldexp(m, km)));
+      }
+      rmq = std::max(rmq, row);
+    }
+    if (vq_max <= 0 || rmq <= 0) return r.why = "quantized weights underflowed", r;
+    const double az_max = vq_max * rmq * kSumHeadroom;
+    kz = kv + km + fit448(az_max);
+    while (std::ldexp(az_max, kz - kv - km) > 448.0) --kz;
+  } else {
+    const double vq_max = e4m3_value(fp8_encode(std::min(448.0, std::ldexp(bv, kpv))));
+    if (vq_max > 0) {
+      const double az_max = vq_max * 273.0 * kSumHeadroom;
+      kz = kpv + 8 + fit448(az_max);
+      while (std::ldexp(az_max, kz - kpv - 8) > 448.0) --kz;
+    }
+  }
+  const int ko = fit448(wo), k1 = fit448(w1), k2 = fit448(w2), kh = 1;
   const int m = kh - k1;
   r.q.pv = std::ldexp(1.0f, kpv);
   r.q.sz = s.fixed ? std::ldexp(1.0f, kz - kv - km) : std::ldexp(1.0f, kz - kpv - 8);

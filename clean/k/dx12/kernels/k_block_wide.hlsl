@@ -60,6 +60,18 @@ v8f kw_fp8_bias(uint base, uint i)
     return r;
 }
 
+// Saturate at +/-448 while keeping NaN as NaN (abs(NaN) > 448 is false).
+float kw_fp8_sat448(float x)
+{
+    return abs(x) > 448.0f ? asfloat((asuint(x) & 0x80000000u) | 0x43e00000u) : x;
+}
+
+uint2 kw_fp8_cvt_sat(v8f d)
+{
+    [unroll] for (uint j = 0; j < 8u; ++j) d.v[j] = kw_fp8_sat448(d.v[j]);
+    return wg_pack_q8_nc_ags(d);
+}
+
 uint2 kw_fp8_activation(v8f p)
 {
     v8f h;
@@ -68,7 +80,7 @@ uint2 kw_fp8_activation(v8f p)
         const float S = min(p.v[j], Q_Hs);
         h.v[j] = S * mad(T, mad(-Q_B2, abs(T), Q_A2), Q_c0);
     }
-    return wg_pack_q8_ags(h);
+    return wg_pack_q8_nc_ags(h);
 }
 
 uint4 kw_fp8_residual(v8f acc, v8f x)
@@ -389,7 +401,7 @@ WG_KERNEL(kw_stage)
                 const v8f x = kw_widen8(x1[i2]), g = kw_widen8(g2v[i2]);
                 v8f product;
                 [unroll] for (uint j = 0; j < 8u; ++j) product.v[j] = x.v[j] * g.v[j];
-                const uint2 a8 = wg_pack_q8_ags(product);
+                const uint2 a8 = kw_fp8_cvt_sat(product);
                 kw_lw(kw_aidx(t, 2 * otv[i2] + hh), uint4(a8, 0u, 0u));
             }
 #else

@@ -142,8 +142,9 @@
 // fp8(clamp(x1 g2, +-448)), p = W1' a' + b1', the activation in FP32 on the scaled accumulator, h' = fp8, x2 = f16(x1 +
 // (W2' h' + b2') sx). Every product is v_wmma_f32_16x16x16_fp8_fp8 (FP32 accumulation, wg_wmma_fp8); the FP8 weights,
 // FP32 biases and power-of-two scales come from the runtime's fp8_stage (KF8Params: the kernel's Q_* arguments). One
-// difference from HIP: x1 and x2 round twice (FP32 fma, then FP16) where HIP's v_fma_mix rounds once. FP8 conversions
-// saturate before packing because a bound on the original weights misses rounding of the operands in FP8 products.
+// difference from HIP: x1 and x2 round twice (FP32 fma, then FP16) where HIP's v_fma_mix rounds once. Bounded FP8
+// operands (n8, av, z8, hv) rely on fp8_stage's quantized scales or the activation's Hs cap; unbounded a8 = x1 g2
+// saturates at +/-448 with NaN passthrough.
 #ifndef KB_F8
 #define KB_F8 0
 #endif
@@ -173,12 +174,7 @@ v8f kb8_mul_hh(uint4 a, uint4 b)
 v8f kb8_norm(uint4 x, uint4 g1, float r)
 {
     v8f d;
-    [unroll] for (uint i = 0; i < 8u; ++i) {
-        const float gain = r * wgk_elf(g1, i);
-        // Preserve the FP16 rounding where it is finite. For small inputs, the gain alone can exceed FP16 range.
-        const float rg = abs(gain) < 65520.0f ? wg_h2f(wg_f2h(gain)) : gain;
-        d.v[i] = wgk_elf(x, i) * rg;
-    }
+    [unroll] for (uint i = 0; i < 8u; ++i) d.v[i] = wgk_elf(x, i) * (r * wgk_elf(g1, i));
     return d;
 }
 v8f kb8_scale(v8f d, float s)
@@ -186,10 +182,10 @@ v8f kb8_scale(v8f d, float s)
     [unroll] for (uint i = 0; i < 8u; ++i) d.v[i] = d.v[i] * s;
     return d;
 }
-v8f kb8_clamp(v8f d, float lim)
+// Saturate at +/-448 while keeping NaN as NaN (abs(NaN) > 448 is false).
+float kb8_sat448(float x)
 {
-    [unroll] for (uint i = 0; i < 8u; ++i) d.v[i] = min(max(d.v[i], -lim), lim);
-    return d;
+    return abs(x) > 448.0f ? asfloat((asuint(x) & 0x80000000u) | 0x43e00000u) : x;
 }
 // f16(x + acc s): the FP32 fma, then the driver's FP16 conversion (round to nearest even)
 uint4 kb8_resid(v8f acc, float s, uint4 x)
@@ -198,8 +194,13 @@ uint4 kb8_resid(v8f acc, float s, uint4 x)
     [unroll] for (uint i = 0; i < 8u; ++i) t.v[i] = mad(acc.v[i], s, wgk_elf(x, i));
     return wgk_round8(t);
 }
-// Saturate at +/-448 so an overflowing FP8 product cannot turn into an E4M3 NaN.
-uint2 kb8_cvt(v8f d) { return wg_pack_q8_ags(d); }
+uint2 kb8_cvt_sat(v8f d)
+{
+    [unroll] for (uint i = 0; i < 8u; ++i) d.v[i] = kb8_sat448(d.v[i]);
+    return wg_pack_q8_nc_ags(d);
+}
+// Unclamped pack for operands bounded <= 448 by fp8_stage's quantized scales or the activation's Hs cap.
+uint2 kb8_cvt(v8f d) { return wg_pack_q8_nc_ags(d); }
 #endif
 
 #define KMIX_FIXED 0
@@ -796,7 +797,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
                 x1[g][kt] = wgk_add8(xv, KB_OUT(KB_H_WO, yacc[g][kt]));
 #endif
 #if KB_F8 & KBF8_MLP
-                a8[g][kt] = kb8_cvt(kb8_clamp(kb8_mul_hh(x1[g][kt], g2v[kt]), 448.0f));
+                a8[g][kt] = kb8_cvt_sat(kb8_mul_hh(x1[g][kt], g2v[kt]));
 #else
                 a[g][kt] = KB_MUL8W(x1[g][kt], g2v[kt]);
 #endif
