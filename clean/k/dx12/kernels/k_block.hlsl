@@ -14,8 +14,7 @@
 //   k_stage_e0          k_block<32, 2, fixed, EMBED, 16, 64>                  G = 1
 //   k_stage_e1          k_block<64, 2, fixed, MAP, 64, 64>                    G = 1
 //   k_stage_d1          k_block<64, 2, softmax, EXPAND, 64>                   G = 1
-// The FP16-accumulating forms of HIP (k_stageh_* / k_stage2h_*) are the __h forms below (Fast only); the FP8 forms are not
-// ported.
+// The __h forms use FP16 accumulation in Fast. The __q forms also use FP8 for the MLP and, in fixed-mixing stages, token mixing.
 // Basis: our HIP kernels (spec 41 block, spec 44 windows, spec 43 6.8 hidden history, spec 40 table); exactness and the
 // forms that differ (bit-identical) are listed in hlsl/k_block.hlsli and hlsl/k_common.hlsli. Arguments as HIP:
 // KBlkParams by value (token s184:p19.b32, 27 constants), the d0 stages also take the hidden history pointer.
@@ -54,6 +53,18 @@
 // @wg-kernel k_stage2_e1__q co=k_block.co entry=k_stage2_e1 block=128 wave=32 args=s184:p19.b32,p,s104:p8.b40 defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=3
 // @wg-kernel k_stage2_e0__q co=k_block.co entry=k_stage2_e0 block=128 wave=32 args=s184:p19.b32,p,s104:p8.b40 defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=3
 // @wg-kernel k_stage2_d0_hp__q co=k_block.co entry=k_stage2_d0_hp block=128 wave=32 args=s184:p19.b32,p,p,p,s104:p8.b40 defines=KB_HIDDEN_ARG=1,KB_COMPACT_HEAD_ARG=1,KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=3
+// @wg-kernel k_stage_d1__h co=k_block.co entry=k_stage_d1 block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639
+// @wg-kernel k_stage_d1__rodd__h co=k_block.co entry=k_stage_d1 block=128 wave=32 args=s184:p19.b32,p defines=K_SMX=1,KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639
+// @wg-kernel k_stage_e2__h co=k_block.co entry=k_stage_e2 block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639
+// @wg-kernel k_stage_e2__rodd__h co=k_block.co entry=k_stage_e2 block=128 wave=32 args=s184:p19.b32,p defines=K_SMX=1,KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639
+// @wg-kernel k_stage_d2__h co=k_block.co entry=k_stage_d2 block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639
+// @wg-kernel k_stage_d2__rodd__h co=k_block.co entry=k_stage_d2 block=128 wave=32 args=s184:p19.b32,p defines=K_SMX=1,KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639
+// @wg-kernel k_stage_d1__q co=k_block.co entry=k_stage_d1 block=128 wave=32 args=s184:p19.b32,p,s104:p8.b40 defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=2
+// @wg-kernel k_stage_d1__rodd__q co=k_block.co entry=k_stage_d1 block=128 wave=32 args=s184:p19.b32,p,s104:p8.b40 defines=K_SMX=1,KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=2
+// @wg-kernel k_stage_e2__q co=k_block.co entry=k_stage_e2 block=128 wave=32 args=s184:p19.b32,p,s104:p8.b40 defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=2
+// @wg-kernel k_stage_e2__rodd__q co=k_block.co entry=k_stage_e2 block=128 wave=32 args=s184:p19.b32,p,s104:p8.b40 defines=K_SMX=1,KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=2
+// @wg-kernel k_stage_d2__q co=k_block.co entry=k_stage_d2 block=128 wave=32 args=s184:p19.b32,p,s104:p8.b40 defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=2
+// @wg-kernel k_stage_d2__rodd__q co=k_block.co entry=k_stage_d2 block=128 wave=32 args=s184:p19.b32,p,s104:p8.b40 defines=K_SMX=1,KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=2
 #ifndef KB_LD_A16
 #define KB_LD_A16 1   // 16-byte aligned loads: the whole address masked (hlsl/k_common.hlsli; 2 = scalar base only: loses RADV's b128 loads)
 #endif

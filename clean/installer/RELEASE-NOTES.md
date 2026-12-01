@@ -1,7 +1,8 @@
 ## Unreleased
 
 - **Model K Fast (Direct3D 12)** uses FP16 accumulation in stages `e1,e0,d0` by default. Set `k_h16=<stages>`
-  to choose a different list, or `k_h16=none` to use the original stage kernels. FP8 remains opt-in.
+  to choose a different list, or `k_h16=none` to use the original stage kernels. The optional stages are
+  `d1,e2,d2,e3,d3`. Set `k_f8=<stages>` to use FP8 on any selected FP16 stage.
 
 # WrongGPU 0.6.5
 

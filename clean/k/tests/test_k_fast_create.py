@@ -51,16 +51,17 @@ def fixture(drop=()):
     return _S[key]
 
 
-def create(options="", fails=(), badsig=(), drop=(), frame=False, direct=False):
+def create(options="", fails=(), badsig=(), drop=(), frame=False, direct=False, mix=False):
     root, build, model, mp = fixture(drop)
     options = "model_k_map=" + mp + (";" + options if options else "")
     args = [exe(), build, model, mp, options]
     args += ["fail:" + f for f in fails] + ["badsig:" + b for b in badsig]
+    smx = "mix_unchecked" if mix else "rodd_unchecked"
     if direct:
-        args[4] += ";k_smx_test=rodd_unchecked"
+        args[4] += ";k_smx_test=" + smx
         args.append("--direct-frame")
     elif frame:
-        args[4] += ";k_smx_test=rodd_unchecked"
+        args[4] += ";k_smx_test=" + smx
         args.append("--frame")
     r = subprocess.run(args, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -112,6 +113,57 @@ class TestFastCreate(unittest.TestCase):
         got = create("k_mode=fast;k_f8=e1", frame=True)
         self.assertEqual(got["frame"], "1", got["error"])
         self.assertEqual({k for k in got["launched"] if k.endswith("__q")}, {"k_stage2_e1__q"})
+
+    FAST_SOFTMAX_STAGES = {"d1": "k_stage_d1", "e2": "k_stage_e2", "d2": "k_stage_d2",
+                           "e3": "k_stagew2_e3", "d3": "k_stagew2_d3"}
+
+    def test_fast_softmax_stage_precision_follows_the_manifest(self):
+        for stage, kernel in self.FAST_SOFTMAX_STAGES.items():
+            opts = "k_mode=fast;k_h16=" + stage
+            for form in ("", "__rodd"):
+                port = kernel + form + "__h"
+                with self.subTest(stage=stage, form=form):
+                    got = create(opts, frame=True, mix=not form)
+                    self.assertEqual(got["frame"], "1", got["error"])
+                    self.assertEqual({k for k in got["launched"] if k.endswith("__h")}, {port})
+                    self.assertIn("k_h16=" + stage + " ", got["notes"])
+                    self.assertIn(port, got["prepared"])
+                    got = create(opts, badsig=[port], frame=True, mix=not form)
+                    self.assertEqual(got["created"], "0")
+                    self.assertIn(port + " has another argument signature", got["error"])
+                    got = create(opts, drop=(port,), frame=True, mix=not form)
+                    self.assertEqual(got["frame"], "1", got["error"])
+                    self.assertIn(kernel + form, got["launched"])
+                    self.assertIn("no " + port + " in this build", got["notes"])
+                    self.assertIn("k_h16=none", got["notes"])
+
+        stages_csv = ",".join(self.FAST_SOFTMAX_STAGES)
+        got = create("k_mode=exact;k_h16=" + stages_csv + ";k_f8=" + stages_csv, frame=True)
+        self.assertEqual(got["frame"], "1", got["error"])
+        self.assertFalse([k for k in got["prepared"] if k.endswith(("__h", "__q"))])
+
+    def test_fast_softmax_stage_fp8_needs_fp16_and_both_softmax_ports(self):
+        for stage, kernel in self.FAST_SOFTMAX_STAGES.items():
+            opts = f"k_mode=fast;k_h16={stage};k_f8={stage}"
+            for form in ("", "__rodd"):
+                port = kernel + form + "__q"
+                with self.subTest(stage=stage, form=form):
+                    got = create(opts, frame=True, mix=not form)
+                    self.assertEqual(got["frame"], "1", got["error"])
+                    self.assertEqual({k for k in got["launched"] if k.endswith(("__h", "__q"))}, {port})
+                    self.assertIn("k_f8=" + stage + " ", got["notes"])
+                    got = create(opts, badsig=[port], frame=True, mix=not form)
+                    self.assertEqual(got["created"], "0")
+                    self.assertIn(port + " has another argument signature", got["error"])
+                    got = create(opts, drop=(port,), frame=True, mix=not form)
+                    self.assertEqual(got["frame"], "1", got["error"])
+                    self.assertIn(kernel + form + "__h", got["launched"])
+                    self.assertIn("no " + port + " in this build", got["notes"])
+                    self.assertIn("k_f8=none", got["notes"])
+            got = create(opts, drop=(kernel + "__h",), frame=True)
+            self.assertEqual(got["frame"], "1", got["error"])
+            self.assertIn(kernel + "__rodd", got["launched"])
+            self.assertIn("needs its __h form", got["notes"])
 
     def test_k_h16_option_prepares_the_h_kernels_in_fast_only(self):
         h = ("k_stage2_e1__h", "k_stage2_e0__h", "k_stage2_d0_hp__h")

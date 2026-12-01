@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(ROOT, "clean", "dx12"))
 import build_dx12 as B  # noqa: E402
 
 KBLOCK = os.path.join(ROOT, "clean", "k", "dx12", "kernels", "k_block.hlsl")
+KWIDE = os.path.join(ROOT, "clean", "k", "dx12", "kernels", "k_block_wide.hlsl")
 RUNTIME = os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.cpp")
 
 
@@ -75,8 +76,7 @@ class TestKH16Kernels(unittest.TestCase):
             self.assertEqual(rest, base["defines"], n + ": defines other than KB_F16 differ from the exact twin")
 
     def test_fp8_twins(self):
-        """Each __q kernel is its __h form plus KB_F8 = 3 (KBF8_ATT | KBF8_MLP, HIP's KF8_ALL) and one more struct argument,
-        KF8Params (s104:p8.b40: 8 pointers, 10 floats, runtime_k.h); every __h kernel has its __q form."""
+        """The narrow FP8 kernels use KB_F8=3 for fixed mixing and KB_F8=2 for softmax stages."""
         decls = {d["name"]: d for d in B.kernel_decls(KBLOCK)}
         q = sorted(n for n in decls if n.endswith("__q"))
         self.assertEqual(q, sorted(n[:-3] + "__q" for n in decls if n.endswith("__h")))
@@ -85,7 +85,7 @@ class TestKH16Kernels(unittest.TestCase):
             for key in ("entry", "co", "block", "wave"):
                 self.assertEqual(d[key], h[key], "%s: %s differs from %s" % (n, key, h["name"]))
             self.assertEqual(d["args"], h["args"] + ",s104:p8.b40", n)
-            self.assertEqual(d["defines"].get("KB_F8"), "3", n)
+            self.assertEqual(d["defines"].get("KB_F8"), "3" if n.startswith("k_stage2_") else "2", n)
             self.assertEqual({k: v for k, v in d["defines"].items() if k != "KB_F8"}, h["defines"], n)
         with open(KBLOCK_HLSLI, encoding="utf-8") as f:
             src = f.read()
@@ -161,23 +161,39 @@ int main() {
         floats = re.findall(r"float\s+([\w, ]+);", body)
         hp = [x.strip() for g in ptrs for x in g.split(",")]
         hf = [x.strip() for g in floats for x in g.split(",")]
-        with open(KBLOCK, encoding="utf-8") as f:
-            k = f.read()
-        m = re.search(r"#if KB_F8\n\s*uint (Q_[\w, ]+);.*?\n\s*float (Q_[\w, ]+);", k, re.S)
-        self.assertIsNotNone(m)
-        kp = [x.strip()[2:] for x in m.group(1).split(",")]
-        kf = [x.strip()[2:] for x in m.group(2).split(",")]
-        self.assertEqual((kp, kf), (hp, hf))
-        self.assertEqual((len(kp), len(kf)), (8, 10))
+        for path, flag in ((KBLOCK, "KB_F8"), (KWIDE, "KW_F8")):
+            k = Path(path).read_text(encoding="utf-8")
+            m = re.search(r"#if " + flag + r"\n\s*uint (Q_[\w, ]+);.*?\n\s*float (Q_[\w, ]+);", k, re.S)
+            self.assertIsNotNone(m, path)
+            kp = [x.strip()[2:] for x in m.group(1).split(",")]
+            kf = [x.strip()[2:] for x in m.group(2).split(",")]
+            self.assertEqual((kp, kf), (hp, hf), path)
+            self.assertEqual((len(kp), len(kf)), (8, 10), path)
+
+    def test_wide_twins_keep_two_wave_groups(self):
+        decls = {d["name"]: d for d in B.kernel_decls(KWIDE)}
+        for stage in ("e3", "d3"):
+            for form in ("", "__rodd"):
+                name = "k_stagew2_" + stage + form
+                with self.subTest(kernel=name):
+                    base, h, q = (decls[name + suffix] for suffix in ("", "__h", "__q"))
+                    for twin in (h, q):
+                        for field in ("entry", "co", "block", "wave"):
+                            self.assertEqual(twin[field], base[field])
+                        self.assertEqual(twin["defines"]["KW_NG"], "2")
+                    self.assertEqual(h["args"], base["args"])
+                    self.assertEqual(q["args"], h["args"] + ",s104:p8.b40")
+                    self.assertEqual(h["defines"], dict(base["defines"], KW_F16="1"))
+                    self.assertEqual(q["defines"], dict(h["defines"], KW_F8="1"))
 
     def test_runtime_stage_list(self):
         with open(RUNTIME, encoding="utf-8") as f:
             src = f.read()
-        m = re.search(r"kH16Stages\[\] = \{([^}]*)\}", src)
-        self.assertIsNotNone(m, "kH16Stages not found")
-        listed = set(re.findall(r'"(\w+)"', m.group(1)))
-        have = {re.sub(r"^k_stage2?_", "", n[:-3]).split("_")[0] for n in
-                (d["name"] for d in B.kernel_decls(KBLOCK)) if n.endswith("__h")}
+        m = re.search(r"kFastStages\[\] = \{(.*?)\n\};", src, re.S)
+        self.assertIsNotNone(m, "kFastStages not found")
+        listed = set(re.findall(r'\{"(\w+)",', m.group(1)))
+        have = {re.sub(r"^k_stage(?:2|w2)?_", "", n[:-3]).split("_")[0] for n in
+                (d["name"] for path in (KBLOCK, KWIDE) for d in B.kernel_decls(path)) if n.endswith("__h")}
         self.assertEqual(listed, have)
 
 

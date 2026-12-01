@@ -721,7 +721,23 @@
    "k_block.co"
   ],
   [
+   "k_stage_d1__h",
+   "k_block.co"
+  ],
+  [
+   "k_stage_d1__q",
+   "k_block.co"
+  ],
+  [
    "k_stage_d1__rodd",
+   "k_block.co"
+  ],
+  [
+   "k_stage_d1__rodd__h",
+   "k_block.co"
+  ],
+  [
+   "k_stage_d1__rodd__q",
    "k_block.co"
   ],
   [
@@ -729,7 +745,23 @@
    "k_block.co"
   ],
   [
+   "k_stage_d2__h",
+   "k_block.co"
+  ],
+  [
+   "k_stage_d2__q",
+   "k_block.co"
+  ],
+  [
    "k_stage_d2__rodd",
+   "k_block.co"
+  ],
+  [
+   "k_stage_d2__rodd__h",
+   "k_block.co"
+  ],
+  [
+   "k_stage_d2__rodd__q",
    "k_block.co"
   ],
   [
@@ -745,7 +777,23 @@
    "k_block.co"
   ],
   [
+   "k_stage_e2__h",
+   "k_block.co"
+  ],
+  [
+   "k_stage_e2__q",
+   "k_block.co"
+  ],
+  [
    "k_stage_e2__rodd",
+   "k_block.co"
+  ],
+  [
+   "k_stage_e2__rodd__h",
+   "k_block.co"
+  ],
+  [
+   "k_stage_e2__rodd__q",
    "k_block.co"
   ],
   [
@@ -753,7 +801,23 @@
    "k_block_wide.co"
   ],
   [
+   "k_stagew2_d3__h",
+   "k_block_wide.co"
+  ],
+  [
+   "k_stagew2_d3__q",
+   "k_block_wide.co"
+  ],
+  [
    "k_stagew2_d3__rodd",
+   "k_block_wide.co"
+  ],
+  [
+   "k_stagew2_d3__rodd__h",
+   "k_block_wide.co"
+  ],
+  [
+   "k_stagew2_d3__rodd__q",
    "k_block_wide.co"
   ],
   [
@@ -769,7 +833,23 @@
    "k_block_wide.co"
   ],
   [
+   "k_stagew2_e3__h",
+   "k_block_wide.co"
+  ],
+  [
+   "k_stagew2_e3__q",
+   "k_block_wide.co"
+  ],
+  [
    "k_stagew2_e3__rodd",
+   "k_block_wide.co"
+  ],
+  [
+   "k_stagew2_e3__rodd__h",
+   "k_block_wide.co"
+  ],
+  [
+   "k_stagew2_e3__rodd__q",
    "k_block_wide.co"
   ],
   [
