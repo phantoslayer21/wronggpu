@@ -1,3 +1,8 @@
+## Unreleased
+
+- **Model K Fast (Direct3D 12)** uses FP16 accumulation in stages `e1,e0,d0` by default. Set `k_h16=<stages>`
+  to choose a different list, or `k_h16=none` to use the original stage kernels. FP8 remains opt-in.
+
 # WrongGPU 0.6.5
 
 Download **WrongGPU-0.6.5.zip** from the release page and extract it, then run **WrongGPU-0.6.5.exe** (see Quick start).

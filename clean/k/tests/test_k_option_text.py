@@ -53,8 +53,9 @@ class TestKOptionText(unittest.TestCase):
         self.assertIn('std::string("model K: k_mode=fast") + (approx_a1_ || approx_a2_ ? approx_tag()', fast)
         self.assertEqual(re.findall(r'approx_note_ \+= std::string\("; (k_h16|k_f8)="\)', src), ["k_h16", "k_f8"])
         self.assertIn('approx_note_ = "model K: k_mode=exact (the standard path)";', src)
-        # k_h16 (the FP16-accumulating __h stage kernels): read in the fast branch only, one assignment, off by default
-        self.assertIn('option(c, "k_h16")', fast)
+        # k_h16 defaults in Fast only and distinguishes an absent option from an explicit empty value.
+        self.assertIn('option_given(c, "k_h16") ? option(c, "k_h16") : "e1,e0,d0"', fast)
+        self.assertIn('"; k_h16 ignored (none or a comma list of the stages ', fast)
         self.assertEqual(src.count('option(c, "k_h16")'), 1)
         self.assertEqual(src.count("h16_ = kh;"), 1)
         # k_f8 (the FP8 __q stage kernels) likewise

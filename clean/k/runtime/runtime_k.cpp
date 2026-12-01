@@ -586,10 +586,10 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (c.backend == 3) {
         approx_a1_ = in_exact_;
         approx_a2_ = !fast_ && compact_head_;
-        // k_h16 (Fast only, default off): the stages whose stage kernel runs its FP16-accumulating __h form
-        const std::string kh = option(c, "k_h16");
-        if (!kh.empty() && k_h16_list_ok(kh)) h16_ = kh;
-        else if (!kh.empty()) left += "; k_h16 ignored (a comma list of the stages e1, e0, d0)";
+        const std::string kh = option_given(c, "k_h16") ? option(c, "k_h16") : "e1,e0,d0";
+        h16_asked_ = kh.empty() || kh == "none" || k_h16_list_ok(kh);
+        if (h16_asked_ && kh != "none") h16_ = kh;
+        if (!h16_asked_) left += "; k_h16 ignored (none or a comma list of the stages e1, e0, d0)";
         // k_f8 (Fast only, default off; on top of k_h16): the stages whose stage kernel also runs the FP8 products (__q)
         const std::string kf8 = option(c, "k_f8");
         if (!kf8.empty() && k_h16_list_ok(kf8)) f8d_ = kf8;
@@ -1307,7 +1307,6 @@ void KRuntime::h16_resolve() {
   };
   const std::string given = h16_;
   std::string& left = h16_left_;
-  h16_asked_ = !given.empty();
   h16_.clear();
   for (const char* s : {"e1", "e0", "d0"}) {
     bool listed = false;
@@ -2058,7 +2057,7 @@ const char* KRuntime::kernels() {
                   " legacy_base_launches=" + std::to_string(legacy_base_launches_) +
                   (fast_ ? " k_fast=1" : "") + (expo_v051_ ? " k_expo_rule=v051" : "") +
                   smx_note_ + (split_m_ ? " split=m" : "") + approx_tag() +
-                  (h16_.empty() ? std::string() : " k_h16=" + h16_) +
+                  (h16_asked_ ? std::string(" k_h16=") + (h16_.empty() ? "none" : h16_) : std::string()) +
                   (f8_asked_ ? std::string(" k_f8=") + (f8d_.empty() ? "none" : f8d_) : std::string()) + " hidden=fused_d0 head=" +
                   (compact_head_ ? "compact" : "full") +
                   " base=" + std::to_string(Bw_) + "x" + std::to_string(Bh_) +

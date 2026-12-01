@@ -14,9 +14,9 @@ bit; the HIP kernel stays the reference. The ports are built only with `--model-
 
 The two-window stages `k_stage2_e1`, `k_stage2_e0` and `k_stage2_d0_hp` also have `__h` forms: the same
 sources built with `KB_F16` (`hlsl/k_block.hlsli`), where the product classes of HIP's `network=fused16` accumulate in FP16
-(`wgk_mma16`, `v_wmma_f16_16x16x16_f16`; the merge keeps FP32). The native runtime launches them only in `k_mode=fast` with
-the option `k_h16=<stages>` (for example `k_h16=e1,e0,d0`; off by default). They are not bit-exact and are in neither the
-port check nor the softmax self-check. Each `__h` kernel also has a `__q` form (`KB_F8`): HIP's `network=fused8` FP8 classes on top of it (token mixing and MLP
+(`wgk_mma16`, `v_wmma_f16_16x16x16_f16`; the merge keeps FP32). In native D3D12 `k_mode=fast`, the runtime defaults to
+`k_h16=e1,e0,d0`. Use `k_h16=<stages>` to replace the list, or `k_h16=none` or `k_h16=` to disable it. These forms use
+approximate arithmetic and sit outside the port check and softmax self-check. Each `__h` kernel also has a `__q` form (`KB_F8`): HIP's `network=fused8` FP8 classes on top of it (token mixing and MLP
 products on `v_wmma_f32_16x16x16_fp8_fp8` with the FP8 weights, FP32 biases and power-of-two scales of the runtime's
 `fp8_stage`, passed as one more struct argument, `KF8Params`). The runtime launches them only in `k_mode=fast` with
 `k_f8=<stages>`, for stages that also run their `__h` form (off by default). One difference from HIP: the residual sums

@@ -192,8 +192,8 @@ class KRuntime {
   // ("a1": the tiled input stage on the transcendental unit, kernels kx/k_in_tiled*__a1)
   bool approx_a1_ = false;
   bool approx_a2_ = false;  // "a2": the output stage (k_out_color, k_out_pixel_c) with KO_APPROX, kernels *__a2
-  // k_h16 (k_mode=fast on the native D3D12 device only; default empty = off): a comma list of stages (e1, e0, d0) whose
-  // stage kernel runs its __h form, the FP16-accumulating product classes of HIP's network=fused16 (k_block.hlsl KB_F16;
+  // k_h16 (k_mode=fast on the native D3D12 device only; default e1,e0,d0, empty or none disables it): a comma list of
+  // stages whose kernel runs its __h form, the FP16-accumulating product classes of HIP's network=fused16 (k_block.hlsl KB_F16;
   // not bit-exact, not in the softmax self-check)
   // (after h16_resolve, backend 3: the effective list, only stages whose __h port the build has; d0 only with the compact
   // head).
