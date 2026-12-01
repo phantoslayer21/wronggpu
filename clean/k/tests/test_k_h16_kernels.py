@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""The Fast FP16-accumulating stage kernels (*__h, runtime option k_h16; host check, no GPU, nothing compiled).
+"""The Fast FP16-accumulating stage kernels (*__h, runtime option k_h16; host checks, no GPU).
 
 Each __h kernel of clean/k/dx12/kernels/k_block.hlsl is its exact twin (the name without __h) built with one more define,
 KB_F16: the same entry, code object, block, wave and arguments (the runtime passes the twin's arguments) and every other
@@ -8,8 +8,12 @@ kernel. Run: python -m unittest clean.k.tests.test_k_h16_kernels
 """
 import os
 import re
+import subprocess
 import sys
 import unittest
+from pathlib import Path
+
+from clean.k.tests import test_k_runtime_tables as T
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.join(ROOT, "clean", "dx12"))
@@ -87,6 +91,66 @@ class TestKH16Kernels(unittest.TestCase):
             src = f.read()
         self.assertIn("#define KBF8_ATT 1", src)
         self.assertIn("#define KBF8_MLP 2", src)
+
+    def test_fp8_conversion_saturates_and_normalization_keeps_small_inputs(self):
+        # Compile the shader's conversion and clamp on the CPU, with the shader's software E4M3 encoder
+        # standing in for the AGS hardware instruction.
+        dx12 = Path(ROOT) / "clean" / "dx12" / "hlsl"
+        math = (dx12 / "wg_math.hlsli").read_text(encoding="utf-8")
+        platform = (dx12 / "wg_platform.hlsli").read_text(encoding="utf-8")
+        block = Path(KBLOCK_HLSLI).read_text(encoding="utf-8")
+        source = Path(T.build_dir()) / "k_fp8_cvt.cpp"
+        exe = source.with_name("k_fp8_cvt" + T.EXE)
+        source.write_text(r'''#include <cstdio>
+#include "fpconv.h"
+using uint = uint32_t;
+using wgrt::f32_bits;
+using wgrt::bits_f32;
+using std::isnan;
+using std::nearbyint;
+float min(float a, float b) { return std::fmin(a, b); }
+float max(float a, float b) { return std::fmax(a, b); }
+#define asuint f32_bits
+#define asfloat bits_f32
+#define round nearbyint
+struct v8f { float v[8]; };
+struct uint2 { uint x, y; };
+struct uint4 { uint v[4]; };
+float wgk_elf(uint4 v, uint i) { return wgrt::f16_to_f32(uint16_t(v.v[i / 2] >> (16 * (i % 2)))); }
+using wgrt::f16_to_f32;
+#define wg_h2f f16_to_f32
+using wgrt::f32_to_f16;
+#define wg_f2h f32_to_f16
+using std::abs;
+''' + re.search(r"uint wg_e4m3_hw\(.*?\n}", math, re.S)[0]
+            + re.search(r"float wg_sat448\(.*?}", platform)[0] + r'''
+uint2 wg_pack_q8_nc_ags(v8f d) {
+    uint2 p = {};
+    for (uint i = 0; i < 8; ++i)
+        (i < 4 ? p.x : p.y) |= wg_e4m3_hw(d.v[i]) << (8 * (i % 4));
+    return p;
+}
+''' + re.search(r"uint2 wg_pack_q8_ags\(.*?\n}", platform, re.S)[0].replace("[unroll] ", "")
+            + re.search(r"v8f kb8_norm\(.*?\n}", block, re.S)[0].replace("[unroll] ", "")
+            + re.search(r"uint2 kb8_cvt\(.*?}", block)[0] + r'''
+void report(v8f d) {
+    const uint2 p = kb8_cvt(d);
+    for (uint i = 0; i < 8; ++i)
+        std::printf("%02x ", ((i < 4 ? p.x : p.y) >> (8 * (i % 4))) & 255u);
+}
+int main() {
+    const auto qp = [](float x) { return wgrt::e4m3_value(wg_e4m3_hw(x)); };
+    const float vt = float(qp(1.44140625f) * qp(256.0f * 1.19140625f));
+    report({447.0f, 448.0f, 449.0f, 464.0f, 480.0f, 1e30f, -480.0f, INFINITY});
+    report({NAN, -NAN, -INFINITY, vt, 1.0f, -1.0f, 0.0f, -0.0f});
+    const uint4 x = {{0x0cb8u, 0x8cb8u, 0, 0}}, g = {{0x50005000u, 0x50005000u, 0, 0}};
+    report(kb8_norm(x, g, 4096.0f));
+}
+''', encoding="utf-8")
+        T.compiler()[1]([str(source)], str(exe), [T.RUNTIME])
+        got = subprocess.check_output([str(exe)], text=True).split()
+        self.assertEqual(got[:16], ["7e"] * 6 + ["fe", "7e", "ff", "ff", "fe", "7e", "38", "b8", "00", "80"])
+        self.assertEqual(got[16:], ["61", "00", "e1", "00", "00", "00", "00", "00"])
 
     def test_kf8params_layout(self):
         """The HLSL argument block of the __q kernels lays out KF8Params as runtime_k.h does: 8 pointers, then 10 floats."""

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Model K block of spec 41 with its fused stage neighbours, for the D3D12 ports: the HLSL counterpart of the k_block
 // template of clean/k/kernels/k_block.hip (WrongGPU's own code), FP32 accumulation (template parameter F16 = 0: the
-// network's default exact path) and, for the Fast __h kernels only, the FP16-accumulating classes of KB_F16 below (HIP's
-// k_stageh_* / k_stage2h_*); the FP8 forms are not ported). Steps, layouts and orders are those of k_block.hip (read its header comment): one 128-lane workgroup (4 waves)
+// network's default exact path). The Fast options use the FP16 classes of KB_F16 and the FP8 classes of KB_F8 below.
+// Steps, layouts and orders are those of k_block.hip (read its header comment): one 128-lane workgroup (4 waves)
 // per G windows of 8x8 tokens; wave w owns window-local tokens 16 w .. 16 w + 15 as the WMMA columns; lane l holds
 // token 16 w + l % 16 and channels 16 kt + 8 (l / 16) + 0..7 of it in every fragment.
 //
@@ -142,7 +142,8 @@
 // fp8(clamp(x1 g2, +-448)), p = W1' a' + b1', the activation in FP32 on the scaled accumulator, h' = fp8, x2 = f16(x1 +
 // (W2' h' + b2') sx). Every product is v_wmma_f32_16x16x16_fp8_fp8 (FP32 accumulation, wg_wmma_fp8); the FP8 weights,
 // FP32 biases and power-of-two scales come from the runtime's fp8_stage (KF8Params: the kernel's Q_* arguments). One
-// difference from HIP: x1 and x2 round twice (FP32 fma, then FP16) where HIP's v_fma_mix rounds once.
+// difference from HIP: x1 and x2 round twice (FP32 fma, then FP16) where HIP's v_fma_mix rounds once. FP8 conversions
+// saturate before packing because a bound on the original weights misses rounding of the operands in FP8 products.
 #ifndef KB_F8
 #define KB_F8 0
 #endif
@@ -169,6 +170,17 @@ v8f kb8_mul_hh(uint4 a, uint4 b)
     [unroll] for (uint i = 0; i < 8u; ++i) r.v[i] = wgk_elf(a, i) * wgk_elf(b, i);
     return r;
 }
+v8f kb8_norm(uint4 x, uint4 g1, float r)
+{
+    v8f d;
+    [unroll] for (uint i = 0; i < 8u; ++i) {
+        const float gain = r * wgk_elf(g1, i);
+        // Preserve the FP16 rounding where it is finite. For small inputs, the gain alone can exceed FP16 range.
+        const float rg = abs(gain) < 65520.0f ? wg_h2f(wg_f2h(gain)) : gain;
+        d.v[i] = wgk_elf(x, i) * rg;
+    }
+    return d;
+}
 v8f kb8_scale(v8f d, float s)
 {
     [unroll] for (uint i = 0; i < 8u; ++i) d.v[i] = d.v[i] * s;
@@ -186,8 +198,8 @@ uint4 kb8_resid(v8f acc, float s, uint4 x)
     [unroll] for (uint i = 0; i < 8u; ++i) t.v[i] = mad(acc.v[i], s, wgk_elf(x, i));
     return wgk_round8(t);
 }
-// FP8 bytes of 8 FP32 values (v_cvt_pk_fp8_f32, the driver's conversion); every input is bounded or clamped below 448
-uint2 kb8_cvt(v8f d) { return wg_pack_q8_nc_ags(d); }
+// Saturate at +/-448 so an overflowing FP8 product cannot turn into an E4M3 NaN.
+uint2 kb8_cvt(v8f d) { return wg_pack_q8_ags(d); }
 #endif
 
 #define KMIX_FIXED 0
@@ -531,8 +543,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #endif
 #if KB_F8 & KBF8_ATT
     // the fixed-mixing form only (n' feeds v directly; k_block.hlsl declares __q forms of e0, e1 and d0 alone)
-    // normalization as below; then n' = fp8(x rg), one rounding of the exact product (|x r| <= 1, so |n'| <= |g1| < 448:
-    // the runtime's fp8_stage checks it)
+    // normalization as below, with a wider gain for FP16 overflow, then n' = fp8(x rg)
     float ss[G];
     [unroll] for (int g = 0; g < G; ++g) ss[g] = 0.0f;
     [unroll] for (int kt = 0; kt < KT; ++kt)
@@ -540,8 +551,8 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
     [unroll] for (int g = 0; g < G; ++g) ss[g] = ss[g] + wgk_xor16(ss[g]);
     uint2 n8[G][C / 16];
     [unroll] for (int g = 0; g < G; ++g) {
-        const uint4 rv = wgk_splat8h(wgk_norm_reciprocal(wg_f2h(ss[g])));
-        [unroll] for (int kt = 0; kt < KT; ++kt) n8[g][kt] = kb8_cvt(kb8_mul_hh(n[g][kt], wgk_mul8(rv, g1v[kt])));
+        const float r = wg_h2f(wgk_norm_reciprocal(wg_f2h(ss[g])));
+        [unroll] for (int kt = 0; kt < KT; ++kt) n8[g][kt] = kb8_cvt(kb8_norm(n[g][kt], g1v[kt], r));
     }
 
     // 2. token mixing, head by head, FP8 products with FP32 accumulation; y starts at bo' (Q_bo)
