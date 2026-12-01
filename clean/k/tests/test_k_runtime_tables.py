@@ -57,9 +57,9 @@ EXE = ".exe" if os.name == "nt" else ""
 # ---- compiler -------------------------------------------------------------------------------------------------------
 
 def _gcc_style(cxx):
-    def build(srcs, out, includes):
+    def build(srcs, out, includes, defines=()):
         cmd = [cxx, "-std=c++17", "-O2", "-ffp-contract=off", "-D_CRT_SECURE_NO_WARNINGS"]
-        cmd += ["-I" + i for i in includes] + srcs + ["-o", out]
+        cmd += ["-D" + d for d in defines] + ["-I" + i for i in includes] + srcs + ["-o", out]
         env = {k: v for k, v in os.environ.items() if k not in ROCM_ENV_DROP}
         r = subprocess.run(cmd, capture_output=True, text=True, env=env)
         if r.returncode != 0:
@@ -68,17 +68,18 @@ def _gcc_style(cxx):
 
 
 def _msvc(vcvars):
-    def build(srcs, out, includes):
+    def build(srcs, out, includes, defines=()):
         objdir = os.path.join(os.path.dirname(out), "obj_" + os.path.splitext(os.path.basename(out))[0])
         os.makedirs(objdir, exist_ok=True)
         bat = os.path.join(os.path.dirname(out), "build_" + os.path.splitext(os.path.basename(out))[0] + ".bat")
         incs = " ".join('/I"%s"' % i for i in includes)
+        flags = " ".join("/D" + d for d in defines)
         files = " ".join('"%s"' % s for s in srcs)
         with open(bat, "w") as f:
             f.write('@echo off\r\nset "PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%"\r\n')
             f.write('call "%s" >nul || exit /b 1\r\n' % vcvars)
             f.write('cl /nologo /std:c++17 /O2 /EHsc /fp:precise /utf-8 /D_CRT_SECURE_NO_WARNINGS %s %s /Fo"%s\\\\" '
-                    '/Fe"%s" || exit /b 1\r\n' % (incs, files, objdir, out))
+                    '/Fe"%s" || exit /b 1\r\n' % (flags, incs, files, objdir, out))
         r = subprocess.run(["cmd", "/c", bat], capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError("compile failed:\n" + r.stdout + r.stderr)

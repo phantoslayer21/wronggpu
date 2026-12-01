@@ -51,7 +51,7 @@ class TestKOptionText(unittest.TestCase):
         self.assertIn("approx_a1_ = in_exact_;", fast)
         self.assertIn("approx_a2_ = !fast_ && compact_head_;", fast)
         self.assertIn('std::string("model K: k_mode=fast") + (approx_a1_ || approx_a2_ ? approx_tag()', fast)
-        self.assertEqual(re.findall(r'"; (k_h16|k_f8)="', src), ["k_h16", "k_f8"])
+        self.assertEqual(re.findall(r'approx_note_ \+= std::string\("; (k_h16|k_f8)="\)', src), ["k_h16", "k_f8"])
         self.assertIn('approx_note_ = "model K: k_mode=exact (the standard path)";', src)
         # k_h16 (the FP16-accumulating __h stage kernels): read in the fast branch only, one assignment, off by default
         self.assertIn('option(c, "k_h16")', fast)

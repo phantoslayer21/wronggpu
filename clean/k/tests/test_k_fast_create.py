@@ -28,7 +28,7 @@ _S = {}
 def exe():
     if "exe" not in _S:
         out = os.path.join(T.build_dir(), "k_fast_create_test" + T.EXE)
-        T.compiler()[1](SRCS, out, [T.RUNTIME_K, T.RUNTIME])
+        T.compiler()[1](SRCS, out, [T.RUNTIME_K, T.RUNTIME], defines=["WG_DEV_DIAGNOSTICS"])
         _S["exe"] = out
     return _S["exe"]
 
@@ -170,3 +170,20 @@ class TestFastCreate(unittest.TestCase):
                 got = create(opt, badsig=[port])
                 self.assertEqual(got["created"], "0")
                 self.assertIn(port + " has another argument signature", got["error"])
+
+    def test_k_f8_without_h16_runs_the_fast_kernels(self):
+        stages = {"e1": "k_stage2_e1", "e0": "k_stage2_e0", "d0": "k_stage2_d0_hp"}
+        pre = tuple(k + "__q" for k in stages.values())
+        for drop in ((), pre):
+            for stage, kernel in stages.items():
+                with self.subTest(stage=stage, older_shader_set=bool(drop)):
+                    got = create("k_mode=fast;k_f8=" + stage, drop=drop, frame=True)
+                    self.assertEqual(got["created"], "1", got["error"])
+                    self.assertEqual(got["frame"], "1", got["error"])
+                    self.assertIn(kernel, got["launched"])
+                    self.assertFalse([k for k in got["launched"] if k.endswith(("__h", "__q"))])
+                    self.assertFalse([k for k in got["prepared"] if k.endswith("__q")])
+                    self.assertIn("k_f8=none", got["kernels"].split())
+                    note = got["notes"].split(" | ")[0]
+                    self.assertIn("; k_f8=none (FP8 matrix products", note)
+                    self.assertIn(stage + " stays without FP8 (its FP8 form needs its __h form: k_h16)", note)

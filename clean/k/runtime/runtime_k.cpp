@@ -725,7 +725,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // the game keeps its own upscaler: there is no HIP route in a game).
   if (c.backend == 3) {
     if (!options_ok_direct()) return false;
-    h16_resolve();  // k_h16: only the stages whose __h port this build has (before the mandatory list below)
+    h16_resolve();  // Resolve both precision options before checking ports or allocating FP8 weights.
     const std::string missing = d3d12_missing();
     if (!missing.empty()) return fail("model K: the D3D12 build has no port of " + missing);
   }
@@ -1299,7 +1299,7 @@ std::string KRuntime::stage_kernel(const std::string& k, const char* stage) cons
 // has it (a shader set from before the __h ports is not an error: the stage runs its Fast kernel, said in a note); d0 has
 // a compact-head form only (k_head=full keeps d0 on k_stage2_d0_hidden). The note names the effective list.
 void KRuntime::h16_resolve() {
-  if (h16_.empty()) return;
+  if (h16_.empty() && f8d_.empty()) return;
   const std::map<std::string, std::string> co = d3d12_manifest();
   const auto has = [&](const char* k) {
     const auto it = co.find(k);
@@ -1307,7 +1307,7 @@ void KRuntime::h16_resolve() {
   };
   const std::string given = h16_;
   std::string& left = h16_left_;
-  h16_asked_ = true;
+  h16_asked_ = !given.empty();
   h16_.clear();
   for (const char* s : {"e1", "e0", "d0"}) {
     bool listed = false;
@@ -2057,7 +2057,9 @@ const char* KRuntime::kernels() {
                   " legacy_color_launches=" + std::to_string(legacy_color_launches_) +
                   " legacy_base_launches=" + std::to_string(legacy_base_launches_) +
                   (fast_ ? " k_fast=1" : "") + (expo_v051_ ? " k_expo_rule=v051" : "") +
-                  smx_note_ + (split_m_ ? " split=m" : "") + approx_tag() + (h16_.empty() ? std::string() : " k_h16=" + h16_) + (f8d_.empty() ? std::string() : " k_f8=" + f8d_) + " hidden=fused_d0" + std::string(" head=") +
+                  smx_note_ + (split_m_ ? " split=m" : "") + approx_tag() +
+                  (h16_.empty() ? std::string() : " k_h16=" + h16_) +
+                  (f8_asked_ ? std::string(" k_f8=") + (f8d_.empty() ? "none" : f8d_) : std::string()) + " hidden=fused_d0 head=" +
                   (compact_head_ ? "compact" : "full") +
                   " base=" + std::to_string(Bw_) + "x" + std::to_string(Bh_) +
                   " hdr=" + (hdr_ ? "1" : "0") + " mv=render" +

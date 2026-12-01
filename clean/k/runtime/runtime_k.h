@@ -201,8 +201,7 @@ class KRuntime {
   bool h16_on(const char* stage) const;
   void h16_resolve();
   void h16_drop(const char* stage);
-  // k_h16's create note, written once after the kernels are prepared (the effective list then, and why each listed stage
-  // that runs its Fast kernel does): h16_asked_ = k_h16 was taken; h16_left_ = the reasons
+  // k_h16 extends approx_note_ after pipeline preparation with the effective list and any fallback reasons.
   bool h16_asked_ = false;
   std::string h16_left_;
   // k_f8 (k_mode=fast on the native D3D12 device only; default empty = off): a comma list of stages (e1, e0, d0) whose
@@ -211,11 +210,10 @@ class KRuntime {
   // __q port the build has, then (create, model load) only stages fp8_stage accepts.
   std::string f8d_;
   bool f8d_on(const char* stage) const;
-  // k_f8's create note, written with k_h16's after the kernels are prepared: f8_asked_ = k_f8 was taken; f8_left_ = why
-  // each listed stage that runs without FP8 does (no __h form, no __q port, fp8_stage refused its weights, a pipeline)
+  // k_f8 extends approx_note_ with the effective list and reasons a requested stage runs without FP8.
   bool f8_asked_ = false;
   std::string f8_left_;
-  std::string approx_note_;  // the note of create when k_approx is set
+  std::string approx_note_;  // the approximation and effective precision options for the create log
   // " k_approx=a1[,a2]" for the kernels line, or empty
   std::string approx_tag() const {
     if (!approx_a1_ && !approx_a2_) return std::string();
