@@ -892,13 +892,17 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     for (const std::string& k : d3d12_kernels())
       if (!dev_->prepare(k)) return dfail();
     prepared_ = true;
-    // k_h16's note: the stages that run their __h kernel after the pipelines above, and why the others do not
+    // Pipeline refusals can change which stages keep their __h or __q forms.
     if (h16_asked_)
-      notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: k_h16=") + (h16_.empty() ? "none" : h16_) +
-                " (FP16-accumulating network stages, k_mode=fast)" + h16_left_;
+      approx_note_ += std::string("; k_h16=") + (h16_.empty() ? "none" : h16_) +
+                      " (FP16-accumulating network stages, k_mode=fast)" + h16_left_;
     if (f8_asked_)
-      notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: k_f8=") + (f8d_.empty() ? "none" : f8d_) +
-                " (FP8 matrix products on the k_h16 stages, k_mode=fast)" + f8_left_;
+      approx_note_ += std::string("; k_f8=") + (f8d_.empty() ? "none" : f8d_) +
+                      " (FP8 matrix products on the k_h16 stages, k_mode=fast)" + f8_left_;
+    if (h16_asked_ || f8_asked_) {
+      notes_ += (notes_.empty() ? "" : "\n") + approx_note_;
+      approx_note_.clear();
+    }
   }
   // the create-time self-check. A split stage m (k_split=m) that fails it is not a refusal: stage m takes the one launch
   // (k_split=off's path: the same bytes, the same reference hashes), the self-check runs again on that path, and create

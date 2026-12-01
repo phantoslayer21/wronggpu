@@ -98,7 +98,9 @@ class TestFastCreate(unittest.TestCase):
         got = create("k_mode=fast;k_h16=e1,e0,d0")
         for k in h:
             self.assertIn(k, got["prepared"])
-        self.assertIn("model K: k_h16=e1,e0,d0 (FP16-accumulating network stages", got["notes"])
+        note = got["notes"].split(" | ")[-1]
+        self.assertIn("model K: k_mode=fast k_approx=a1,a2 (the faster mode", note)
+        self.assertIn("; k_h16=e1,e0,d0 (FP16-accumulating network stages", note)
         self.assertEqual([k for k in create("k_mode=fast;k_h16=e1")["prepared"] if k.endswith("__h")], ["k_stage2_e1__h"])
         for opt in ("", "k_mode=exact;k_h16=e1,e0,d0", "k_h16=e1", "k_approx=a1,a2;k_h16=e1", "k_mode=fast;k_h16=e1,e9",
                     "k_mode=fast;k_h16=e1,", "k_mode=fast;k_h16=e1;k_approx=a2"):
@@ -115,7 +117,7 @@ class TestFastCreate(unittest.TestCase):
         got = create("k_mode=fast;k_h16=e1,e0,d0", drop=pre)
         self.assertNotIn("has no port", got["error"])
         self.assertEqual([k for k in got["prepared"] if k.endswith("__h")], [])
-        self.assertIn("model K: k_h16=none", got["notes"])
+        self.assertIn("; k_h16=none", got["notes"])
         for s, k in (("e1", "k_stage2_e1__h"), ("e0", "k_stage2_e0__h"), ("d0", "k_stage2_d0_hp__h")):
             self.assertIn("%s runs its Fast kernel (no %s in this build)" % (s, k), got["notes"])
         self.assertEqual(got["error"], create("k_mode=fast", drop=pre)["error"])
@@ -123,9 +125,9 @@ class TestFastCreate(unittest.TestCase):
     def test_k_h16_d0_needs_the_compact_head(self):
         got = create("k_mode=fast;k_head=full;k_h16=e1,d0")
         self.assertEqual([k for k in got["prepared"] if k.endswith("__h")], ["k_stage2_e1__h"])
-        self.assertIn("model K: k_h16=e1 (FP16-accumulating network stages", got["notes"])
+        self.assertIn("; k_h16=e1 (FP16-accumulating network stages", got["notes"])
         self.assertIn("d0 runs its Fast kernel (d0's __h form needs the compact head", got["notes"])
-        self.assertIn("model K: k_h16=none", create("k_mode=fast;k_head=full;k_h16=d0")["notes"])
+        self.assertIn("; k_h16=none", create("k_mode=fast;k_head=full;k_h16=d0")["notes"])
 
     def test_k_h16_ports_signature(self):
         for opt, port in (("k_mode=fast;k_h16=e1", "k_stage2_e1__h"), ("k_mode=fast;k_h16=e0", "k_stage2_e0__h"),
@@ -142,10 +144,13 @@ class TestFastCreate(unittest.TestCase):
         got = create("k_mode=fast;k_h16=e1,e0,d0;k_f8=e1,e0,d0")
         for k in q:
             self.assertIn(k, got["prepared"])
-        self.assertIn("model K: k_f8=e1,e0,d0 (FP8 matrix products", got["notes"])
+        note = got["notes"].split(" | ")[-1]
+        self.assertIn("model K: k_mode=fast k_approx=a1,a2 (the faster mode", note)
+        self.assertIn("; k_h16=e1,e0,d0 (FP16-accumulating network stages", note)
+        self.assertIn("; k_f8=e1,e0,d0 (FP8 matrix products", note)
         got = create("k_mode=fast;k_h16=e1;k_f8=e1,d0")
         self.assertEqual([k for k in got["prepared"] if k.endswith("__q")], ["k_stage2_e1__q"])
-        self.assertIn("model K: k_f8=e1 ", got["notes"])
+        self.assertIn("; k_f8=e1 ", got["notes"])
         self.assertIn("d0 stays without FP8 (its FP8 form needs its __h form: k_h16)", got["notes"])
         for opt in ("k_mode=fast;k_f8=e1", "k_mode=exact;k_h16=e1;k_f8=e1", "k_approx=a1,a2;k_h16=e1;k_f8=e1",
                     "k_mode=fast;k_h16=e1;k_f8=e1,x"):
@@ -155,7 +160,7 @@ class TestFastCreate(unittest.TestCase):
         got = create("k_mode=fast;k_h16=e1,e0,d0;k_f8=e1,e0,d0", drop=pre)
         self.assertNotIn("has no port", got["error"])
         self.assertEqual([k for k in got["prepared"] if k.endswith("__q")], [])
-        self.assertIn("model K: k_f8=none", got["notes"])
+        self.assertIn("; k_f8=none", got["notes"])
         self.assertIn("e1 stays without FP8 (no k_stage2_e1__q in this build)", got["notes"])
         self.assertEqual([k for k in got["prepared"] if k.endswith("__h")],
                          [k for k in create("k_mode=fast;k_h16=e1,e0,d0")["prepared"] if k.endswith("__h")])
