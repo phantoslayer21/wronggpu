@@ -590,6 +590,10 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
         const std::string kh = option(c, "k_h16");
         if (!kh.empty() && k_h16_list_ok(kh)) h16_ = kh;
         else if (!kh.empty()) left += "; k_h16 ignored (a comma list of the stages e1, e0, d0)";
+        // k_f8 (Fast only, default off; on top of k_h16): the stages whose stage kernel also runs the FP8 products (__q)
+        const std::string kf8 = option(c, "k_f8");
+        if (!kf8.empty() && k_h16_list_ok(kf8)) f8d_ = kf8;
+        else if (!kf8.empty()) left += "; k_f8 ignored (a comma list of the stages e1, e0, d0)";
         if (!approx_a1_) left += "; a1 not taken (the fast input stage was chosen)";
         if (!approx_a2_) left += fast_ ? "; a2 not taken (k_fast=1)" : "; a2 not taken (k_head=full)";
       } else {
@@ -748,6 +752,17 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       F8Stage f8 = fp8_stage(s, b);
       if (f8.why.empty()) f8data_[s.name] = std::move(f8);
       else f8why_ += std::string(" ") + s.name + ":" + f8.why;
+    } else if (f8d_on(s.name)) {  // k_f8 (D3D12 Fast): the same FP8 data; a stage fp8_stage refuses keeps its __h kernel
+      F8Stage f8 = fp8_stage(s, b);
+      if (f8.why.empty()) {
+        f8data_[s.name] = std::move(f8);
+      } else {
+        f8_left_ += std::string("; ") + s.name + " stays without FP8 (" + f8.why + ")";
+        std::string kept8;
+        for (const char* t : {"e1", "e0", "d0"})
+          if (std::strcmp(t, s.name) != 0 && f8d_on(t)) kept8 += (kept8.empty() ? "" : ",") + std::string(t);
+        f8d_ = kept8;
+      }
     }
     blobs_[s.name] = std::move(b);
   }
@@ -774,7 +789,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     // the one-window e2 / d2 / d1 (network() launches them so, stage_kernel_base)
     for (const char* name : {"e0", "e1", "d1", "d0", "e2", "d2"}) {
       const KStageInfo& st = *k_stage(name);
-      if (f8data_.count(name) || (st.head && !compact_head_)) continue;
+      if ((f8_ && f8data_.count(name)) || (st.head && !compact_head_)) continue;
       const bool one = std::strcmp(name, "e0") != 0 && std::strcmp(name, "e1") != 0 && !st.head;
       const std::string kernel = std::string(one ? "k_stage_" : "k_stage2_") + name + (st.head ? "_hp" : "");
       if (!dev_->require_d3d12_port(kernel, st.head ? "s184:p19.b32,p,p,p" : "s184:p19.b32,p")) return dfail();
@@ -783,6 +798,11 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (h16_on(name)) {
         const char* sig = st.head ? "s184:p19.b32,p,p,p" : "s184:p19.b32,p";
         if (!dev_->require_d3d12_port(kernel + "__h", sig)) return dfail();
+      }
+      // k_f8: the __q ports take the twin's arguments and KF8Params
+      if (f8d_on(name)) {
+        const char* sig = st.head ? "s184:p19.b32,p,p,p,s104:p8.b40" : "s184:p19.b32,p,s104:p8.b40";
+        if (!dev_->require_d3d12_port(kernel + "__q", sig)) return dfail();
       }
       const auto& weight = blobs_.at(name);
       std::vector<uint8_t> compact;
@@ -876,6 +896,9 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     if (h16_asked_)
       notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: k_h16=") + (h16_.empty() ? "none" : h16_) +
                 " (FP16-accumulating network stages, k_mode=fast)" + h16_left_;
+    if (f8_asked_)
+      notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: k_f8=") + (f8d_.empty() ? "none" : f8d_) +
+                " (FP8 matrix products on the k_h16 stages, k_mode=fast)" + f8_left_;
   }
   // the create-time self-check. A split stage m (k_split=m) that fails it is not a refusal: stage m takes the one launch
   // (k_split=off's path: the same bytes, the same reference hashes), the self-check runs again on that path, and create
@@ -1262,6 +1285,8 @@ std::string KRuntime::stage_kernel(const std::string& k, const char* stage) cons
   const bool softmax = std::strcmp(stage, "e0") != 0 && std::strcmp(stage, "e1") != 0 && std::strcmp(stage, "d0") != 0;
   if (smx_rodd_ && softmax) return k + "__rodd";
   if (!h16_on(stage) || k.compare(0, 8, "k_stagew") == 0) return k;
+  // k_f8 (Fast): the stage's __q form (the __h form plus the FP8 products)
+  if (f8d_on(stage)) return k + "__q";
   // k_h16 (Fast): the stage's __h form
   return k + "__h";
 }
@@ -1304,13 +1329,53 @@ void KRuntime::h16_resolve() {
     }
     if (ok) h16_ += (h16_.empty() ? "" : ",") + std::string(s);
   }
+  // k_f8: a stage runs its __q form only on top of its effective __h form, and only where the build has the __q port
+  if (f8d_.empty()) return;
+  const std::string f8given = f8d_;
+  std::string& f8left = f8_left_;
+  f8_asked_ = true;
+  f8d_.clear();
+  for (const char* s : {"e1", "e0", "d0"}) {
+    bool listed = false;
+    for (size_t a = 0; a < f8given.size();) {
+      size_t b = f8given.find(',', a);
+      if (b == std::string::npos) b = f8given.size();
+      listed = listed || f8given.compare(a, b - a, s) == 0;
+      a = b + 1;
+    }
+    if (!listed) continue;
+    bool ok = false;
+    if (!h16_on(s)) {
+      f8left += std::string("; ") + s + " stays without FP8 (its FP8 form needs its __h form: k_h16)";
+    } else {
+      const char* port = std::strcmp(s, "e1") == 0 ? "k_stage2_e1__q"
+                       : std::strcmp(s, "e0") == 0 ? "k_stage2_e0__q"
+                                                   : "k_stage2_d0_hp__q";
+      ok = has(port);
+      if (!ok) f8left += std::string("; ") + s + " stays without FP8 (no " + port + " in this build)";
+    }
+    if (ok) f8d_ += (f8d_.empty() ? "" : ",") + std::string(s);
+  }
+}
+
+bool KRuntime::f8d_on(const char* stage) const {
+  for (size_t a = 0; a < f8d_.size();) {
+    size_t b = f8d_.find(',', a);
+    if (b == std::string::npos) b = f8d_.size();
+    if (f8d_.compare(a, b - a, stage) == 0) return true;
+    a = b + 1;
+  }
+  return false;
 }
 
 void KRuntime::h16_drop(const char* stage) {
-  std::string kept;
-  for (const char* s : {"e1", "e0", "d0"})
+  std::string kept, kept8;
+  for (const char* s : {"e1", "e0", "d0"}) {
     if (std::strcmp(s, stage) != 0 && h16_on(s)) kept += (kept.empty() ? "" : ",") + std::string(s);
+    if (std::strcmp(s, stage) != 0 && f8d_on(s)) kept8 += (kept8.empty() ? "" : ",") + std::string(s);
+  }
   h16_ = kept;
+  f8d_ = kept8;  // the __q form sits on the __h form
 }
 
 // the stages of k_h16 (stages with an __h form: k_h16_list_ok)
@@ -1443,7 +1508,13 @@ bool KRuntime::network(int f, const std::function<bool(const char*)>& after) {
                                      : (f16_ ? "k_stage2h_d0_hidden" : "k_stage2_d0_hidden");
       if (compact_head_ && !f16_ && d0_compact_head_) {
         if (h16_on("d0")) k0 = "k_stage2_d0_hp__h";  // k_h16 (Fast): the compact head stage's FP16-accumulating form
-        if (!launch(k0, grid, kThreads, &p, &hidden, &narrow_bias_.at(st.name), &d0_compact_head_)) return false;
+        if (f8d_on("d0")) {  // k_f8 (Fast): the __q form, KF8Params last
+          KF8Params q = f8data_.at(st.name).q;
+          if (!launch("k_stage2_d0_hp__q", grid, kThreads, &p, &hidden, &narrow_bias_.at(st.name), &d0_compact_head_, &q))
+            return false;
+        } else if (!launch(k0, grid, kThreads, &p, &hidden, &narrow_bias_.at(st.name), &d0_compact_head_)) {
+          return false;
+        }
       } else if (!launch(k0, grid, kThreads, &p, &hidden)) {
         return false;
       }
@@ -1452,7 +1523,12 @@ bool KRuntime::network(int f, const std::function<bool(const char*)>& after) {
       const auto bias_plane = narrow_bias_.find(st.name);
       const bool use_bias = narrow_bias32_kernel(k);
       void* bias = use_bias && bias_plane != narrow_bias_.end() ? &bias_plane->second : nullptr;
-      if (!launch(kernel.c_str(), grid, (unsigned)(kThreads * (ng ? ng : 1)), &p, bias)) return false;
+      if (f8d_on(st.name)) {  // k_f8 (Fast): the __q form, KF8Params last
+        KF8Params q = f8data_.at(st.name).q;
+        if (!launch(kernel.c_str(), grid, (unsigned)(kThreads * (ng ? ng : 1)), &p, bias, &q)) return false;
+      } else if (!launch(kernel.c_str(), grid, (unsigned)(kThreads * (ng ? ng : 1)), &p, bias)) {
+        return false;
+      }
     }
     if (after && !after(st.name)) return false;
     if (i < 10) {
@@ -1888,7 +1964,9 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
       if (std::find(v.begin(), v.end(), k) == v.end()) v.push_back(k);
       // k_h16 (Fast): the stage's FP16-accumulating kernel (d0: the compact head's)
       if (h16_on(st.name) && !ng && (!st.head || compact_head_)) {
-        if (std::find(v.begin(), v.end(), k + "__h") == v.end()) v.push_back(k + "__h");
+        const auto add = [&](const std::string& x) { if (std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x); };
+        add(k + "__h");
+        if (f8d_on(st.name)) add(k + "__q");
       }
       // the round-to-odd form the create-time self-check can select (KRuntime::smx_select)
       if (!st.head && n != "e0" && n != "e1" && std::find(v.begin(), v.end(), k + "__rodd") == v.end())
@@ -1975,7 +2053,7 @@ const char* KRuntime::kernels() {
                   " legacy_color_launches=" + std::to_string(legacy_color_launches_) +
                   " legacy_base_launches=" + std::to_string(legacy_base_launches_) +
                   (fast_ ? " k_fast=1" : "") + (expo_v051_ ? " k_expo_rule=v051" : "") +
-                  smx_note_ + (split_m_ ? " split=m" : "") + approx_tag() + (h16_.empty() ? std::string() : " k_h16=" + h16_) + " hidden=fused_d0" + std::string(" head=") +
+                  smx_note_ + (split_m_ ? " split=m" : "") + approx_tag() + (h16_.empty() ? std::string() : " k_h16=" + h16_) + (f8d_.empty() ? std::string() : " k_f8=" + f8d_) + " hidden=fused_d0" + std::string(" head=") +
                   (compact_head_ ? "compact" : "full") +
                   " base=" + std::to_string(Bw_) + "x" + std::to_string(Bh_) +
                   " hdr=" + (hdr_ ? "1" : "0") + " mv=render" +

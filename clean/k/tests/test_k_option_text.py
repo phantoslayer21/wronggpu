@@ -55,6 +55,10 @@ class TestKOptionText(unittest.TestCase):
         self.assertIn('option(c, "k_h16")', fast)
         self.assertEqual(src.count('option(c, "k_h16")'), 1)
         self.assertEqual(src.count("h16_ = kh;"), 1)
+        # k_f8 (the FP8 __q stage kernels) likewise
+        self.assertIn('option(c, "k_f8")', fast)
+        self.assertEqual(src.count('option(c, "k_f8")'), 1)
+        self.assertEqual(src.count("f8d_ = kf8;"), 1)
         # the approximation flags start off: without k_mode / k_approx nothing turns them on
         with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.h"), encoding="utf-8") as f:
             hdr = f.read()
@@ -63,6 +67,7 @@ class TestKOptionText(unittest.TestCase):
         self.assertEqual(src.count("approx_a1_ = true;"), 1)   # only the explicit k_approx=a1 item
         self.assertEqual(src.count("approx_a2_ = true;"), 1)
         self.assertIn("std::string h16_;", hdr)
+        self.assertIn("std::string f8d_;", hdr)
 
     def test_k_mode_line_wording(self):
         """The front end's K mode line (clean/runtime/interop/backend.cpp) names the default as the standard path and an

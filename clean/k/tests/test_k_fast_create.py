@@ -136,3 +136,32 @@ class TestFastCreate(unittest.TestCase):
                 self.assertIn(port + " has another argument signature", got["error"])
                 self.assertEqual(got["launched"], {})
         self.assertNotIn("argument signature", create("k_mode=fast", badsig=["k_stage2_e1__h"])["error"])
+
+    def test_k_f8_prepares_the_fp8_stage_kernels(self):
+        q = ["k_stage2_e1__q", "k_stage2_e0__q", "k_stage2_d0_hp__q"]
+        got = create("k_mode=fast;k_h16=e1,e0,d0;k_f8=e1,e0,d0")
+        for k in q:
+            self.assertIn(k, got["prepared"])
+        self.assertIn("model K: k_f8=e1,e0,d0 (FP8 matrix products", got["notes"])
+        got = create("k_mode=fast;k_h16=e1;k_f8=e1,d0")
+        self.assertEqual([k for k in got["prepared"] if k.endswith("__q")], ["k_stage2_e1__q"])
+        self.assertIn("model K: k_f8=e1 ", got["notes"])
+        self.assertIn("d0 stays without FP8 (its FP8 form needs its __h form: k_h16)", got["notes"])
+        for opt in ("k_mode=fast;k_f8=e1", "k_mode=exact;k_h16=e1;k_f8=e1", "k_approx=a1,a2;k_h16=e1;k_f8=e1",
+                    "k_mode=fast;k_h16=e1;k_f8=e1,x"):
+            with self.subTest(opt=opt):
+                self.assertEqual([k for k in create(opt)["prepared"] if k.endswith("__q")], [])
+        pre = ("k_stage2_e1__q", "k_stage2_e0__q", "k_stage2_d0_hp__q")
+        got = create("k_mode=fast;k_h16=e1,e0,d0;k_f8=e1,e0,d0", drop=pre)
+        self.assertNotIn("has no port", got["error"])
+        self.assertEqual([k for k in got["prepared"] if k.endswith("__q")], [])
+        self.assertIn("model K: k_f8=none", got["notes"])
+        self.assertIn("e1 stays without FP8 (no k_stage2_e1__q in this build)", got["notes"])
+        self.assertEqual([k for k in got["prepared"] if k.endswith("__h")],
+                         [k for k in create("k_mode=fast;k_h16=e1,e0,d0")["prepared"] if k.endswith("__h")])
+        for opt, port in (("k_mode=fast;k_h16=e1;k_f8=e1", "k_stage2_e1__q"), ("k_mode=fast;k_h16=d0;k_f8=d0", "k_stage2_d0_hp__q"),
+                          ("k_mode=fast;k_h16=e0;k_f8=e0", "k_stage2_e0__q")):
+            with self.subTest(port=port):
+                got = create(opt, badsig=[port])
+                self.assertEqual(got["created"], "0")
+                self.assertIn(port + " has another argument signature", got["error"])

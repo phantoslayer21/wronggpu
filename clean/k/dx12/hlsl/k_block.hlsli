@@ -136,6 +136,60 @@
 #define KB_H_HEAD 0
 #endif
 
+// KB_F8 (the Fast stage forms *__q, runtime option k_f8; 0 = no FP8): HIP's FP8 classes of k_block8.h (network=fused8) on
+// top of the KB_F16 forms, for the fixed-mixing stages (e0, e1, d0). KBF8_ATT: v = Wv n' with n' = fp8(x rg) in one
+// rounding, VT in LDS as FP8, z' = fp8((VT M') sz), y = Wo' z' + bo' in FP32, x1 = f16(x + y sy); KBF8_MLP: a' =
+// fp8(clamp(x1 g2, +-448)), p = W1' a' + b1', the activation in FP32 on the scaled accumulator, h' = fp8, x2 = f16(x1 +
+// (W2' h' + b2') sx). Every product is v_wmma_f32_16x16x16_fp8_fp8 (FP32 accumulation, wg_wmma_fp8); the FP8 weights,
+// FP32 biases and power-of-two scales come from the runtime's fp8_stage (KF8Params: the kernel's Q_* arguments). One
+// difference from HIP: x1 and x2 round twice (FP32 fma, then FP16) where HIP's v_fma_mix rounds once.
+#ifndef KB_F8
+#define KB_F8 0
+#endif
+#define KBF8_ATT 1
+#define KBF8_MLP 2
+#if KB_F8 & ~(KBF8_ATT | KBF8_MLP)
+#error "KB_F8: the classes are KBF8_ATT (1) and KBF8_MLP (2)"
+#endif
+#if KB_F8
+uint2 kb8_ld(uint base, uint off) { return wg_mem.Load2(base + off); }   // 8 FP8 bytes (8-byte aligned)
+v8f kb8_ldf(uint base, uint i)   // 8 FP32 values at element i (32-byte aligned)
+{
+    const uint4 lo = wg_mem.Load4(base + 4u * i), hi = wg_mem.Load4(base + 4u * i + 16u);
+    v8f r;
+    r.v[0] = asfloat(lo.x); r.v[1] = asfloat(lo.y); r.v[2] = asfloat(lo.z); r.v[3] = asfloat(lo.w);
+    r.v[4] = asfloat(hi.x); r.v[5] = asfloat(hi.y); r.v[6] = asfloat(hi.z); r.v[7] = asfloat(hi.w);
+    return r;
+}
+v8f kb8_zero() { return wg_splat(0.0f); }
+// (float)a (float)b per element of two FP16 fragments: exact (11 x 11 significand bits fit FP32)
+v8f kb8_mul_hh(uint4 a, uint4 b)
+{
+    v8f r;
+    [unroll] for (uint i = 0; i < 8u; ++i) r.v[i] = wgk_elf(a, i) * wgk_elf(b, i);
+    return r;
+}
+v8f kb8_scale(v8f d, float s)
+{
+    [unroll] for (uint i = 0; i < 8u; ++i) d.v[i] = d.v[i] * s;
+    return d;
+}
+v8f kb8_clamp(v8f d, float lim)
+{
+    [unroll] for (uint i = 0; i < 8u; ++i) d.v[i] = min(max(d.v[i], -lim), lim);
+    return d;
+}
+// f16(x + acc s): the FP32 fma, then the driver's FP16 conversion (round to nearest even)
+uint4 kb8_resid(v8f acc, float s, uint4 x)
+{
+    v8f t;
+    [unroll] for (uint i = 0; i < 8u; ++i) t.v[i] = mad(acc.v[i], s, wgk_elf(x, i));
+    return wgk_round8(t);
+}
+// FP8 bytes of 8 FP32 values (v_cvt_pk_fp8_f32, the driver's conversion); every input is bounded or clamped below 448
+uint2 kb8_cvt(v8f d) { return wg_pack_q8_nc_ags(d); }
+#endif
+
 #define KMIX_FIXED 0
 #define KMIX_SOFTMAX 1
 #define KIN_MAP 0
@@ -153,6 +207,19 @@
 groupshared uint4 kb_lds[KB_LDS_HALFS / 8];
 uint4 kb_ldl(uint off_h) { return kb_lds[off_h >> 3]; }
 void kb_stl(uint off_h, uint4 v) { kb_lds[off_h >> 3] = v; }
+#if KB_F8
+// LDS as bytes (kb_lds holds uint4): 8 bytes at an 8-byte aligned byte offset
+uint2 kb8_ldl(uint b)
+{
+    const uint4 v = kb_lds[b >> 4];
+    return (b & 8u) != 0u ? v.zw : v.xy;
+}
+void kb8_stl(uint b, uint2 v)
+{
+    kb_lds[b >> 4][(b >> 2) & 2u] = v.x;
+    kb_lds[b >> 4][((b >> 2) & 2u) + 1u] = v.y;
+}
+#endif
 
 // KB_PREF (default 0): every weight section of the stage is touched once per workgroup at the start (one dword per
 // 128-byte line, spread over the 128 lanes), so a workgroup that finds them cold (in the frame, after the previous
@@ -290,7 +357,11 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
     const int QKV = MIX == KMIX_SOFTMAX ? 3 : 1;
     const bool XS = IN == KIN_EMBED || IN == KIN_EXPAND;
     const bool MS = CNEXT > 0;
+#if KB_F8 & KBF8_ATT
+    const int KH = QKV == 3 ? 8 * KB_FRAG : 0, VH = 4 * KB_FRAG, XH = (XS || MS) ? 64 * C : 0;   // VT as FP8
+#else
     const int KH = QKV == 3 ? 8 * KB_FRAG : 0, VH = 8 * KB_FRAG, XH = (XS || MS) ? 64 * C : 0;
+#endif
     const bool XA = (MS && !XS) || XG;
     const int LH1 = XA ? max(G * (KH + VH), G * XH) : G * (KH + VH) + G * XH;
     const int LH2 = XA ? max(G * 2 * (KH + VH), G * XH) : G * 2 * (KH + VH) + G * XH;
@@ -444,6 +515,78 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
         if (MS) pref ^= kb_touch(P_wz, (CNEXT / 16) * (4 * C / 16) * 256, tid);
     }
 
+// KB_MERGE_ROLL 1 (default 0): the 2x2 merge's K loop (4 C / 16 input tiles, e0: 8) stays a loop of KB_MERGE_STEP (1, 2 or 4) tiles per
+// iteration instead of being unrolled; the products and their order (k7 ascending) are the same. The loop has no tail: KTM is a multiple of 4.
+#ifndef KB_MERGE_ROLL
+#define KB_MERGE_ROLL 0
+#endif
+#ifndef KB_MERGE_STEP
+#define KB_MERGE_STEP 4
+#endif
+#if KB_MERGE_STEP != 1 && KB_MERGE_STEP != 2 && KB_MERGE_STEP != 4
+#error "KB_MERGE_STEP must be 1, 2 or 4 (k_block.hlsli: the merge loop has no tail and its tile arrays hold 4)"
+#endif
+#ifndef KB_GRPLATE
+#define KB_GRPLATE 0
+#endif
+#if KB_F8 & KBF8_ATT
+    // the fixed-mixing form only (n' feeds v directly; k_block.hlsl declares __q forms of e0, e1 and d0 alone)
+    // normalization as below; then n' = fp8(x rg), one rounding of the exact product (|x r| <= 1, so |n'| <= |g1| < 448:
+    // the runtime's fp8_stage checks it)
+    float ss[G];
+    [unroll] for (int g = 0; g < G; ++g) ss[g] = 0.0f;
+    [unroll] for (int kt = 0; kt < KT; ++kt)
+        [unroll] for (int g = 0; g < G; ++g) ss[g] = wgk_sumsq8(n[g][kt], ss[g]);
+    [unroll] for (int g = 0; g < G; ++g) ss[g] = ss[g] + wgk_xor16(ss[g]);
+    uint2 n8[G][C / 16];
+    [unroll] for (int g = 0; g < G; ++g) {
+        const uint4 rv = wgk_splat8h(wgk_norm_reciprocal(wg_f2h(ss[g])));
+        [unroll] for (int kt = 0; kt < KT; ++kt) n8[g][kt] = kb8_cvt(kb8_mul_hh(n[g][kt], wgk_mul8(rv, g1v[kt])));
+    }
+
+    // 2. token mixing, head by head, FP8 products with FP32 accumulation; y starts at bo' (Q_bo)
+    v8f yacc[G][C / 16];
+    [unroll] for (int ot = 0; ot < KT; ++ot) {
+        const v8f b0 = kb8_ldf(Q_bo, (uint)(16 * ot + 8 * hh));
+        [unroll] for (int g = 0; g < G; ++g) yacc[g][ot] = b0;
+    }
+    [loop] for (int hd = 0; hd < HEADS; ++hd) {
+        const uint wh8 = Q_wqkv + (uint)(hd * QKV * 2 * KT * 256) + lane * 8u;
+        const uint kvb = (uint)((NB == 2 ? (hd & 1) : 0) * (KH + VH));   // halfs: this head's K / VT buffer, window 0
+        [unroll] for (int ct = 0; ct < 2; ++ct) {
+            // v^T: rows = channels 16 ct + lane % 16 (B columns), elements = tokens 16 wave + 8 hh + 0..7; FP8 into LDS
+            uint2 wv[C / 16];
+            [unroll] for (int k4 = 0; k4 < KT; ++k4) wv[k4] = kb8_ld(wh8, (uint)(((QKV - 1) * 2 * KT + ct * KT + k4) * 256));
+            v8f av[G];
+            [unroll] for (int g = 0; g < G; ++g) av[g] = kb8_zero();
+            [unroll] for (int kt = 0; kt < KT; ++kt)
+                [unroll] for (int g = 0; g < G; ++g) av[g] = wg_wmma_fp8(n8[g][kt], wv[kt], av[g]);
+            if (NB == 1 && ct == 0 && hd > 0) wg_barrier_lds();
+            [unroll] for (int g = 0; g < G; ++g)
+                kb8_stl(2u * (kvb + (uint)g * KVW + (uint)KH) + (uint)((4 * ct + (int)wave) * 256) + lane * 8u, kb8_cvt(av[g]));
+        }
+        wg_barrier_lds();
+        uint2 mx8[4];   // A^T = M'[h][t][s], the same for every window
+        [unroll] for (int s0 = 0; s0 < 4; ++s0) mx8[s0] = kb8_ld(Q_mix, (uint)((hd * 64 + t) * 64 + 8 * hh + 16 * s0));
+        uint2 z8[G][2];
+        [unroll] for (int g = 0; g < G; ++g) {
+            const uint lv8 = 2u * (kvb + (uint)g * KVW + (uint)KH) + lane * 8u;
+            uint2 vf[8];
+            [unroll] for (int f1 = 0; f1 < 8; ++f1) vf[f1] = kb8_ldl(lv8 + (uint)(f1 * 256));
+            [unroll] for (int ct = 0; ct < 2; ++ct) {
+                v8f az = kb8_zero();
+                [unroll] for (int st = 0; st < 4; ++st) az = wg_wmma_fp8(vf[4 * ct + st], mx8[st], az);
+                z8[g][ct] = kb8_cvt(kb8_scale(az, Q_sz));
+            }
+        }
+        uint2 wo[2][C / 16];
+        [unroll] for (int c1 = 0; c1 < 2; ++c1)
+            [unroll] for (int o2 = 0; o2 < KT; ++o2) wo[c1][o2] = kb8_ld(Q_wo, (uint)((o2 * DT + 2 * hd + c1) * 256) + lane * 8u);
+        [unroll] for (int ct = 0; ct < 2; ++ct)
+            [unroll] for (int ot = 0; ot < KT; ++ot)
+                [unroll] for (int g = 0; g < G; ++g) yacc[g][ot] = wg_wmma_fp8(wo[ct][ot], z8[g][ct], yacc[g][ot]);
+    }
+#else
     // normalization: s = f16(sum f16(x^2)) (FP32 sum, channel order), r = f16(1 / sqrt(s)); s = 0 gives r = 0
     float ss[G];
     [unroll] for (int g = 0; g < G; ++g) ss[g] = 0.0f;
@@ -614,8 +757,13 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
         }
     }
 
+#endif
+
     // 3. x1 = f16(x + y);  4. a = f16(x1 g2)
     uint4 x1[G][C / 16], a[G][C / 16];
+#if KB_F8 & KBF8_MLP
+    uint2 a8[G][C / 16];
+#endif
     {
         uint4 g2v[C / 16], xin[G][C / 16];
         [unroll] for (int k5 = 0; k5 < KT; ++k5) g2v[k5] = wgk_ld8(P_g2, (uint)(16 * k5 + 8 * hh));
@@ -631,8 +779,16 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
         [unroll] for (int kt = 0; kt < KT; ++kt)
             [unroll] for (int g = 0; g < G; ++g) {
                 const uint4 xv = XG ? (real[g] ? xin[g][kt] : wgk_zero8()) : xin[g][kt];
+#if KB_F8 & KBF8_ATT
+                x1[g][kt] = kb8_resid(yacc[g][kt], Q_sy, xv);
+#else
                 x1[g][kt] = wgk_add8(xv, KB_OUT(KB_H_WO, yacc[g][kt]));
+#endif
+#if KB_F8 & KBF8_MLP
+                a8[g][kt] = kb8_cvt(kb8_clamp(kb8_mul_hh(x1[g][kt], g2v[kt]), 448.0f));
+#else
                 a[g][kt] = KB_MUL8W(x1[g][kt], g2v[kt]);
+#endif
             }
     }
 
@@ -648,6 +804,36 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
             [unroll] for (int kt = 0; kt < KT; ++kt) kb_stl(xl[g] + (uint)(16 * kt), x1[g][kt]);
     }
 
+#if KB_F8 & KBF8_MLP
+    // 4. MLP with FP8 products: p = W1' a' + b1' (FP32), h' = fp8(act on the scaled p, saturated), acc = W2' h' + b2'
+    v8f acc[G][C / 16];
+    [unroll] for (int ot = 0; ot < KT; ++ot) {
+        const v8f b0 = kb8_ldf(Q_b2, (uint)(16 * ot + 8 * hh));
+        [unroll] for (int g = 0; g < G; ++g) acc[g][ot] = b0;
+    }
+    [loop] for (int ht = 0; ht < HT; ++ht) {
+        uint2 w1t[C / 16], w2t[C / 16];
+        [unroll] for (int k6 = 0; k6 < KT; ++k6) w1t[k6] = kb8_ld(Q_w1, (uint)((ht * KT + k6) * 256) + lane * 8u);
+        [unroll] for (int o4 = 0; o4 < KT; ++o4) w2t[o4] = kb8_ld(Q_w2, (uint)((ht * KT + o4) * 256) + lane * 8u);
+        const v8f b0 = kb8_ldf(Q_b1, (uint)(16 * ht + 8 * hh));
+        v8f p[G];
+        [unroll] for (int g = 0; g < G; ++g) p[g] = b0;
+        [unroll] for (int kt = 0; kt < KT; ++kt)
+            [unroll] for (int g = 0; g < G; ++g) p[g] = wg_wmma_fp8(w1t[kt], a8[g][kt], p[g]);
+        uint2 hv[G];
+        [unroll] for (int g = 0; g < G; ++g) {
+            v8f h;
+            [unroll] for (uint j = 0; j < 8u; ++j) {   // k_block8.h wgk8_act: T = med3(p, -L, L), S = min(p, Hs)
+                const float T = min(max(p[g].v[j], -Q_L), Q_L);
+                const float S = min(p[g].v[j], Q_Hs);
+                h.v[j] = S * mad(T, mad(-Q_B2, abs(T), Q_A2), Q_c0);
+            }
+            hv[g] = kb8_cvt(h);
+        }
+        [unroll] for (int ot = 0; ot < KT; ++ot)
+            [unroll] for (int g = 0; g < G; ++g) acc[g][ot] = wg_wmma_fp8(w2t[ot], hv[g], acc[g][ot]);
+    }
+#else
     // 4. MLP: per hidden tile p = f16(W1 a + b1), h = act(p), acc += W2 h (FP32, started from b2)
     KB_ACC(KB_H_W2) acc[G][C / 16];
     {
@@ -714,6 +900,8 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
         }
     }
 
+#endif
+
     // 5. x2, stored for the real positions (the stores' base pinned to every x2 fragment: products before the branch)
     uint pin5 = 0u;
     if (X1L)
@@ -721,7 +909,11 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
             [unroll] for (int kt = 0; kt < KT; ++kt) x1[g][kt] = kb_ldl(xl[g] + (uint)(16 * kt));
     [unroll] for (int g = 0; g < G; ++g)
         [unroll] for (int ot = 0; ot < KT; ++ot) {
+#if KB_F8 & KBF8_MLP
+            x1[g][ot] = kb8_resid(acc[g][ot], Q_sx, x1[g][ot]);  // x1 now holds x2
+#else
             x1[g][ot] = KB_ADD8W(x1[g][ot], KB_OUT(KB_H_W2, acc[g][ot]));  // x1 now holds x2
+#endif
             pin5 ^= x1[g][ot].x;
         }
     const uint py = P_y + wgk_pin(pin5);

@@ -70,6 +70,42 @@ class TestKH16Kernels(unittest.TestCase):
             rest = {k: v for k, v in d["defines"].items() if k != "KB_F16"}
             self.assertEqual(rest, base["defines"], n + ": defines other than KB_F16 differ from the exact twin")
 
+    def test_fp8_twins(self):
+        """Each __q kernel is its __h form plus KB_F8 = 3 (KBF8_ATT | KBF8_MLP, HIP's KF8_ALL) and one more struct argument,
+        KF8Params (s104:p8.b40: 8 pointers, 10 floats, runtime_k.h); every __h kernel has its __q form."""
+        decls = {d["name"]: d for d in B.kernel_decls(KBLOCK)}
+        q = sorted(n for n in decls if n.endswith("__q"))
+        self.assertEqual(q, sorted(n[:-3] + "__q" for n in decls if n.endswith("__h")))
+        for n in q:
+            d, h = decls[n], decls[n[:-3] + "__h"]
+            for key in ("entry", "co", "block", "wave"):
+                self.assertEqual(d[key], h[key], "%s: %s differs from %s" % (n, key, h["name"]))
+            self.assertEqual(d["args"], h["args"] + ",s104:p8.b40", n)
+            self.assertEqual(d["defines"].get("KB_F8"), "3", n)
+            self.assertEqual({k: v for k, v in d["defines"].items() if k != "KB_F8"}, h["defines"], n)
+        with open(KBLOCK_HLSLI, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("#define KBF8_ATT 1", src)
+        self.assertIn("#define KBF8_MLP 2", src)
+
+    def test_kf8params_layout(self):
+        """The HLSL argument block of the __q kernels lays out KF8Params as runtime_k.h does: 8 pointers, then 10 floats."""
+        with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.h"), encoding="utf-8") as f:
+            hdr = f.read()
+        body = re.search(r"struct KF8Params \{(.*?)\};", hdr, re.S).group(1)
+        ptrs = re.findall(r"DevPtr\s+([\w, ]+);", body)
+        floats = re.findall(r"float\s+([\w, ]+);", body)
+        hp = [x.strip() for g in ptrs for x in g.split(",")]
+        hf = [x.strip() for g in floats for x in g.split(",")]
+        with open(KBLOCK, encoding="utf-8") as f:
+            k = f.read()
+        m = re.search(r"#if KB_F8\n\s*uint (Q_[\w, ]+);.*?\n\s*float (Q_[\w, ]+);", k, re.S)
+        self.assertIsNotNone(m)
+        kp = [x.strip()[2:] for x in m.group(1).split(",")]
+        kf = [x.strip()[2:] for x in m.group(2).split(",")]
+        self.assertEqual((kp, kf), (hp, hf))
+        self.assertEqual((len(kp), len(kf)), (8, 10))
+
     def test_runtime_stage_list(self):
         with open(RUNTIME, encoding="utf-8") as f:
             src = f.read()

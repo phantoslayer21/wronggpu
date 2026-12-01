@@ -16,10 +16,15 @@ The two-window stages `k_stage2_e1`, `k_stage2_e0` and `k_stage2_d0_hp` also hav
 sources built with `KB_F16` (`hlsl/k_block.hlsli`), where the product classes of HIP's `network=fused16` accumulate in FP16
 (`wgk_mma16`, `v_wmma_f16_16x16x16_f16`; the merge keeps FP32). The native runtime launches them only in `k_mode=fast` with
 the option `k_h16=<stages>` (for example `k_h16=e1,e0,d0`; off by default). They are not bit-exact and are in neither the
-port check nor the softmax self-check. `kernels/k_mma16_probe.hlsl` (built only with `--only`) runs the FP16-accumulating
+port check nor the softmax self-check. Each `__h` kernel also has a `__q` form (`KB_F8`): HIP's `network=fused8` FP8 classes on top of it (token mixing and MLP
+products on `v_wmma_f32_16x16x16_fp8_fp8` with the FP8 weights, FP32 biases and power-of-two scales of the runtime's
+`fp8_stage`, passed as one more struct argument, `KF8Params`). The runtime launches them only in `k_mode=fast` with
+`k_f8=<stages>`, for stages that also run their `__h` form (off by default). One difference from HIP: the residual sums
+x1 and x2 round twice (FP32, then FP16) where HIP's `v_fma_mix` rounds once.
+`kernels/k_mma16_probe.hlsl` (built only with `--only`) runs the FP16-accumulating
 product alone, so that the driver's result can be compared with a bit-exact model of the instruction (the rdna4-study's
 `src/study/arith_model.h`, `model_acc16`): it rounds the sum to FP16 after each of the instruction's four steps of four
-products, not once per instruction.
+products, not once per instruction. Its `k_mma8_probe` does the same for the FP8 product (`model_f32`, FP8 x FP8).
 
 A HIP kernel that takes a struct with pointers inside by value declares that argument as `s<N>:<fields>`
 (`clean/runtime/struct_args.h`): the hybrid and the native device turn each pointer into an arena offset and pass the
