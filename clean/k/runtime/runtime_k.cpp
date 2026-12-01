@@ -872,6 +872,10 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     for (const std::string& k : d3d12_kernels())
       if (!dev_->prepare(k)) return dfail();
     prepared_ = true;
+    // k_h16's note: the stages that run their __h kernel after the pipelines above, and why the others do not
+    if (h16_asked_)
+      notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: k_h16=") + (h16_.empty() ? "none" : h16_) +
+                " (FP16-accumulating network stages, k_mode=fast)" + h16_left_;
   }
   // the create-time self-check. A split stage m (k_split=m) that fails it is not a refusal: stage m takes the one launch
   // (k_split=off's path: the same bytes, the same reference hashes), the self-check runs again on that path, and create
@@ -1273,7 +1277,8 @@ void KRuntime::h16_resolve() {
     return it != co.end() && it->second == "k_block.co";
   };
   const std::string given = h16_;
-  std::string left;
+  std::string& left = h16_left_;
+  h16_asked_ = true;
   h16_.clear();
   for (const char* s : {"e1", "e0", "d0"}) {
     bool listed = false;
@@ -1299,8 +1304,6 @@ void KRuntime::h16_resolve() {
     }
     if (ok) h16_ += (h16_.empty() ? "" : ",") + std::string(s);
   }
-  notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: k_h16=") + (h16_.empty() ? "none" : h16_) +
-            " (FP16-accumulating network stages, k_mode=fast)" + left;
 }
 
 void KRuntime::h16_drop(const char* stage) {

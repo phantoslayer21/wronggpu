@@ -201,6 +201,10 @@ class KRuntime {
   bool h16_on(const char* stage) const;
   void h16_resolve();
   void h16_drop(const char* stage);
+  // k_h16's create note, written once after the kernels are prepared (the effective list then, and why each listed stage
+  // that runs its Fast kernel does): h16_asked_ = k_h16 was taken; h16_left_ = the reasons
+  bool h16_asked_ = false;
+  std::string h16_left_;
   std::string approx_note_;  // the note of create when k_approx is set
   // " k_approx=a1[,a2]" for the kernels line, or empty
   std::string approx_tag() const {
