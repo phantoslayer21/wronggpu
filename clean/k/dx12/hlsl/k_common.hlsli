@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Model K network helpers for the D3D12 ports: the HLSL counterpart of clean/k/kernels/k_common.h (WrongGPU's own code),
 // with the same names (wgk_*) and the same bits as the HIP kernels built from it (gfx1201, k_block.co: WGK_PAIR_CVT = 1,
-// WGK_ASM_CLAMP = 1, FP32 accumulation; the FP16-accumulating KAcc<true> forms are not ported).
+// WGK_ASM_CLAMP = 1, FP32 accumulation; KAcc<true>'s FP16-accumulating product is wgk_mma16, for the Fast __h kernels).
 //
 // Include AFTER the kernel's WG_ARGS_END: the opaque zero below reads the runtime constant wg_grid_.
 //
@@ -100,6 +100,9 @@ v8f wgk_widen8(uint4 a)
 
 // D = A x B + C, 16x16x16, FP16 A / B, FP32 accumulation (v_wmma_f32_16x16x16_f16; HIP KAcc<false>::mma).
 v8f wgk_mma(uint4 a, uint4 b, v8f c) { return wg_wmma_f16(a, b, c); }
+// D = A x B + C with an FP16 accumulator (v_wmma_f16_16x16x16_f16; HIP KAcc<true>::mma, wgk_wmma16): the FP16-accumulating
+// product classes of the Fast stage forms (k_block.hlsli KB_F16). Not bit-exact to the FP32 form.
+uint4 wgk_mma16(uint4 a, uint4 b, uint4 c) { return wg_wmma_f16f16(a, b, c); }
 
 // ---- exact FP16 elementwise operations (one IEEE FP16 operation each; result through the opaque zero) ----------------
 uint4 wgk_add8(uint4 a, uint4 b)
