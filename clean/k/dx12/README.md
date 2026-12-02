@@ -12,12 +12,12 @@ bit; the HIP kernel stays the reference. The ports are built only with `--model-
 | `hlsl/*.hlsli` | headers shared by the K ports (included with `clean/dx12/hlsl`) |
 | `k_port_check.py` | the byte-for-byte check of a family of ports against HIP, below |
 
-On native D3D12, `k_mode=fast` defaults to `k_h16=e1,e0,d0`. Use `k_h16=<stages>` to replace the list, or
-`k_h16=none` or `k_h16=` to disable FP16 accumulation. You can add `d1,e2,d2,e3,d3` to the list individually.
+On native D3D12, `k_mode=fast` defaults to `k_h16=e1,e0,d0,d1,e2,d2,e3,d3` and `k_f8=e1,e0,d0,d1,e2,d2,e3,d3`. Use
+`k_h16=<stages>` or `k_f8=<stages>` to replace a list, or `none` / empty to disable.
 The `__h` kernels accumulate the matrix product classes of HIP's `network=fused16` in FP16. The merge keeps FP32.
 The softmax stages keep the driver-selected softmax weights form, and `e3` and `d3` keep two wave groups.
 
-`k_f8=<stages>` selects the `__q` forms for stages also selected by `k_h16`. FP8 is off by default. In `e1,e0,d0`,
+`k_f8=<stages>` selects the `__q` forms for stages also selected by `k_h16`. In `e1,e0,d0`,
 FP8 covers token mixing and the MLP. In `d1,e2,d2,e3,d3`, FP8 covers the MLP only. The FP8 kernels use the runtime's
 `KF8Params` for weights, FP32 biases, and scales. Their FP8 residuals round in FP32 before conversion to FP16.
 The runtime requires both softmax forms of each selected precision and falls back for that stage if a form is absent.

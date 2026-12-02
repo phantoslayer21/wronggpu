@@ -47,13 +47,15 @@ class TestKFilterTableTuned(unittest.TestCase):
         self.assertEqual((off_empty["created"], off_empty.get("frame")), ("1", "1"), off_empty["error"])
         self.assertNotIn("k_ft=", off_empty["notes"])
 
-        # Named preset wlo24_lp1 shifts filter_level by +1 (clamped to 0..7) and records note
-        tuned = FC.create("k_mode=fast;k_ft=wlo24_lp1", frame=True)
-        self.assertEqual((tuned["created"], tuned.get("frame")), ("1", "1"), tuned["error"])
-        self.assertIn("; k_ft=wlo24_lp1 (tuned filter table)", tuned["notes"])
-        m_tuned = re.search(r"\bfilter_level=(\d+)\b", tuned["kernels"])
-        self.assertIsNotNone(m_tuned, tuned["kernels"])
-        self.assertEqual(int(m_tuned.group(1)), min(7, base_lvl + 1))
+        # Named preset wlo24_lp1 (and default k_mode=fast) shifts filter_level by +1 (clamped to 0..7) and records note
+        for opts in ("k_mode=fast", "k_mode=fast;k_ft=wlo24_lp1"):
+            with self.subTest(opts=opts):
+                tuned = FC.create(opts, frame=True)
+                self.assertEqual((tuned["created"], tuned.get("frame")), ("1", "1"), tuned["error"])
+                self.assertIn("; k_ft=wlo24_lp1 (tuned filter table)", tuned["notes"])
+                m_tuned = re.search(r"\bfilter_level=(\d+)\b", tuned["kernels"])
+                self.assertIsNotNone(m_tuned, tuned["kernels"])
+                self.assertEqual(int(m_tuned.group(1)), min(7, base_lvl + 1))
 
         # Unknown preset fails create in Fast
         bad = FC.create("k_mode=fast;k_ft=not_a_preset")

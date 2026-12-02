@@ -55,16 +55,18 @@ class TestKOptionText(unittest.TestCase):
         self.assertIn('approx_note_ = "model K: k_mode=exact (the standard path)";', src)
         # k_h16 defaults in Fast only and distinguishes an absent option from an explicit empty value.
         self.assertIn('h16_default_ = !option_given(c, "k_h16");', fast)
-        self.assertIn('h16_default_ ? "e1,e0,d0" : option(c, "k_h16")', fast)
+        self.assertIn('h16_default_ ? "e1,e0,d0,d1,e2,d2,e3,d3" : option(c, "k_h16")', fast)
         self.assertIn('"; k_h16 ignored (none or a comma list of the stages ', fast)
         self.assertEqual(src.count('option(c, "k_h16")'), 1)
         self.assertEqual(src.count("h16_ = kh;"), 1)
-        # k_f8 (the FP8 __q stage kernels) likewise
-        self.assertIn('option(c, "k_f8")', fast)
+        # k_f8 (the FP8 __q stage kernels) likewise defaults in Fast only
+        self.assertIn('f8_default_ = !option_given(c, "k_f8");', fast)
+        self.assertIn('f8_default_ ? "e1,e0,d0,d1,e2,d2,e3,d3" : option(c, "k_f8")', fast)
+        self.assertIn('"; k_f8 ignored (none or a comma list of the stages ', fast)
         self.assertEqual(src.count('option(c, "k_f8")'), 1)
         self.assertEqual(src.count("f8d_ = kf8;"), 1)
-        # k_ft (the tuned filter-shape table) is read in the fast branch only
-        self.assertIn('option(c, "k_ft")', fast)
+        # k_ft (the tuned filter-shape table) defaults in Fast only
+        self.assertIn('option_given(c, "k_ft") ? option(c, "k_ft") : std::string("wlo24_lp1")', fast)
         self.assertEqual(src.count('option(c, "k_ft")'), 1)
         # the approximation flags start off: without k_mode / k_approx nothing turns them on
         with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.h"), encoding="utf-8") as f:

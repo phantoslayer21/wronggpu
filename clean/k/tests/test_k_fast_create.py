@@ -136,13 +136,19 @@ class TestFastCreate(unittest.TestCase):
             self.assertEqual(got["created"], "0", got)
             self.assertIn(victim, got["error"])
 
-    def test_fast_defaults_to_three_fp16_stages(self):
-        stages = {"k_stage2_e1__h", "k_stage2_e0__h", "k_stage2_d0_hp__h"}
+    def test_fast_defaults_to_all_eight_fp16_fp8_stages_and_kft(self):
+        all8_q = {
+            "k_stage2_e1__q", "k_stage2_e0__q", "k_stage2_d0_hp__q",
+            "k_stage_d1__rodd__q", "k_stage_e2__rodd__q", "k_stage_d2__rodd__q",
+            "k_stagew2_e3__rodd__q", "k_stagew2_d3__rodd__q",
+        }
+        all8_h = {k[:-3] + "__h" for k in all8_q}
         got = create("k_mode=fast", frame=True)
         self.assertEqual(got["frame"], "1", got["error"])
-        self.assertEqual({k for k in got["launched"] if k.endswith(("__h", "__q"))}, stages)
-        self.assertIn("; k_h16=e1,e0,d0 (FP16-accumulating network stages", got["notes"])
-        self.assertNotIn("k_f8=", got["notes"])
+        self.assertEqual({k for k in got["launched"] if k.endswith(("__h", "__q"))}, all8_q)
+        self.assertIn("; k_h16=e1,e0,d0,d1,e2,d2,e3,d3 (FP16-accumulating network stages", got["notes"])
+        self.assertIn("; k_f8=e1,e0,d0,d1,e2,d2,e3,d3 (FP8 matrix products", got["notes"])
+        self.assertIn("; k_ft=wlo24_lp1 (tuned filter table)", got["notes"])
 
         for opt in ("k_h16=", "k_h16=none", "k_h16=e1;k_h16="):
             with self.subTest(opt=opt):
@@ -151,6 +157,14 @@ class TestFastCreate(unittest.TestCase):
                 self.assertFalse([k for k in got["launched"] if k.endswith(("__h", "__q"))])
                 self.assertIn("; k_h16=none (FP16-accumulating network stages", got["notes"])
                 self.assertIn("k_h16=none", got["kernels"].split())
+
+        for opt in ("k_f8=", "k_f8=none", "k_f8=e1;k_f8="):
+            with self.subTest(opt=opt):
+                got = create("k_mode=fast;" + opt, frame=True)
+                self.assertEqual(got["frame"], "1", got["error"])
+                self.assertEqual({k for k in got["launched"] if k.endswith(("__h", "__q"))}, all8_h)
+                self.assertIn("; k_f8=none (FP8 matrix products", got["notes"])
+                self.assertIn("k_f8=none", got["kernels"].split())
 
         got = create("k_mode=fast;k_f8=e1", frame=True)
         self.assertEqual(got["frame"], "1", got["error"])
@@ -161,7 +175,7 @@ class TestFastCreate(unittest.TestCase):
 
     def test_fast_softmax_stage_precision_follows_the_manifest(self):
         for stage, kernel in self.FAST_SOFTMAX_STAGES.items():
-            opts = "k_mode=fast;k_h16=" + stage
+            opts = "k_mode=fast;k_h16=" + stage + ";k_f8=none"
             for form in ("", "__rodd"):
                 port = kernel + form + "__h"
                 with self.subTest(stage=stage, form=form):
@@ -227,24 +241,32 @@ class TestFastCreate(unittest.TestCase):
         self.assertIn("CreateComputePipelineState(k_stage2_e1__h", got["error"])
 
     def test_default_fast_h16_refusal_falls_back_to_stock_kernel(self):
-        got = create("k_mode=fast", fails=("k_stage2_e1__h",), frame=True)
+        got = create("k_mode=fast;k_f8=none", fails=("k_stage2_e1__h",), frame=True)
         self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
-        self.assertIn("; k_h16=e0,d0 (", got["notes"])
+        self.assertIn("; k_h16=e0,d0,d1,e2,d2,e3,d3 (", got["notes"])
         self.assertIn("k_stage2_e1__h refused", got["notes"])
         self.assertIn("k_stage2_e1", got["launched"])
         self.assertNotIn("k_stage2_e1__h", got["launched"])
 
-        got = create("k_mode=fast", fails=("k_stage2_e0__h",), frame=True)
+        got = create("k_mode=fast;k_f8=none", fails=("k_stage2_e0__h",), frame=True)
         self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
-        self.assertIn("; k_h16=e1,d0 (", got["notes"])
+        self.assertIn("; k_h16=e1,d0,d1,e2,d2,e3,d3 (", got["notes"])
         self.assertIn("k_stage2_e0", got["launched"])
         self.assertNotIn("k_stage2_e0__h", got["launched"])
 
-        got = create("k_mode=fast", fails=("k_stage2_d0_hp__h",), frame=True)
+        got = create("k_mode=fast;k_f8=none", fails=("k_stage2_d0_hp__h",), frame=True)
         self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
-        self.assertIn("; k_h16=e1,e0 (", got["notes"])
+        self.assertIn("; k_h16=e1,e0,d1,e2,d2,e3,d3 (", got["notes"])
         self.assertIn("k_stage2_d0_hp", got["launched"])
         self.assertNotIn("k_stage2_d0_hp__h", got["launched"])
+
+        # Default k_f8 refusal falls back per-stage to __h instead of failing create
+        got = create("k_mode=fast", fails=("k_stage2_e1__q",), frame=True)
+        self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
+        self.assertIn("k_stage2_e1__h", got["launched"])
+        self.assertNotIn("k_stage2_e1__q", got["launched"])
+        self.assertIn("; k_f8=e0,d0,d1,e2,d2,e3,d3 (", got["notes"])
+        self.assertIn("e1 stays without FP8 (k_stage2_e1__q refused)", got["notes"])
 
         opts = "k_mode=fast;k_f8=e1,e0,d0"
         kernels = {"e1": "k_stage2_e1", "e0": "k_stage2_e0", "d0": "k_stage2_d0_hp"}

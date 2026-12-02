@@ -204,9 +204,10 @@ Model K ships in the same `wronggpu_runtime.dll` as model M; nothing changes for
    path. Omit `k_out` or set `k_out=off` to use the usual Fast output.
    `k_out` is read only when `k_mode=fast` wins over `k_approx` (i.e. `k_mode=fast` appears after any `k_approx`,
    including `WG_RUNTIME_OPTIONS`): an overriding later `k_approx` or Exact both ignore `k_out` without a note.
-   With `k_mode=fast` on native D3D12, `k_ft=<preset>` selects a tuned filter-shape table (presets: `base`, `th0`,
-   `th15`, `wlo24`, `wlo30`, `wlo12`, `nsharp`, `nsoft`, `f2lo25`, `f2off`, `lm1`, `lm2`, `lp1`, `wlo24_lp1`,
-   `f2off_nsharp`, `f2lo25_wlo24`, `f2lo25_lm1`); `k_ft=` or `k_ft=none` turns it off and Exact ignores it.
+   With `k_mode=fast` on native D3D12, `k_ft=<preset>` selects a tuned filter-shape table (default `wlo24_lp1`;
+   presets: `base`, `th0`, `th15`, `wlo24`, `wlo30`, `wlo12`, `nsharp`, `nsoft`, `f2lo25`, `f2off`, `lm1`, `lm2`,
+   `lp1`, `wlo24_lp1`, `f2off_nsharp`, `f2lo25_wlo24`, `f2lo25_lm1`); `k_ft=` or `k_ft=none` turns it off and Exact
+   ignores it.
    Exposure (spec 42 draft 3 section 4): E_cur = the game's exposure texture or value, 1 if it passes none; the
    auto-exposure value (spec 07, run when the game asks for it at creation, HDR only) is E_aux and acts only through
    λ. `k_expo_rule=v051` (A/B only) restores the 0.5.1 rule (the measured value as E_cur and E_aux).

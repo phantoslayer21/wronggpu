@@ -195,9 +195,9 @@ class KRuntime {
   int ft_level_off_ = 0;    // k_ft (Fast only): level offset added to k_filter_level (clamped to 0..7)
   std::string out_variant_;  // k_out (Fast only): empty or a5
   std::string approx_out_pixel_suffix() const;
-  // k_h16 (k_mode=fast on the native D3D12 device only; default e1,e0,d0, empty or none disables it): a comma list of
-  // stages whose kernel runs its __h form, the FP16-accumulating product classes of HIP's network=fused16 (k_block.hlsl KB_F16;
-  // not bit-exact, not in the softmax self-check)
+  // k_h16 (k_mode=fast on the native D3D12 device only; default all eight stages, empty or none disables it): a comma list
+  // of stages whose kernel runs its __h form, the FP16-accumulating product classes of HIP's network=fused16 (k_block.hlsl
+  // KB_F16; not bit-exact, not in the softmax self-check)
   // (after h16_resolve, backend 3: the effective list, only stages whose __h port the build has; d0 only with the compact
   // head).
   std::string h16_;
@@ -208,14 +208,16 @@ class KRuntime {
   bool h16_asked_ = false;
   bool h16_default_ = false;  // k_h16 unset in Fast: refused default __h pipelines fall back to stock kernels
   std::string h16_left_;
-  // k_f8 (k_mode=fast on the native D3D12 device only; default empty = off): a comma list of stages (e1, e0, d0) whose
-  // stage kernel runs its __q form, the __h form plus HIP's FP8 products (network=fused8 classes, k_block.hlsl KB_F8; the
-  // KF8Params of fp8_stage as its last argument). Effective after h16_resolve: only stages that also run __h and whose
-  // __q port the build has, then (create, model load) only stages fp8_stage accepts.
+  // k_f8 (k_mode=fast on the native D3D12 device only; default all eight stages on top of k_h16, empty or none disables
+  // it): a comma list of stages whose stage kernel runs its __q form, the __h form plus HIP's FP8 products (network=fused8
+  // classes, k_block.hlsl KB_F8; the KF8Params of fp8_stage as its last argument). Effective after h16_resolve: only stages
+  // that also run __h and whose __q port the build has, then (create, model load) only stages fp8_stage accepts.
   std::string f8d_;
   bool f8d_on(const char* stage) const;
+  void f8_drop(const char* stage);
   // k_f8 extends approx_note_ with the effective list and reasons a requested stage runs without FP8.
   bool f8_asked_ = false;
+  bool f8_default_ = false;  // k_f8 unset in Fast: refused default __q pipelines fall back to __h kernels
   std::string f8_left_;
   std::string approx_note_;  // the approximation and effective precision options for the create log
   // " k_approx=a1[,a2]" for the kernels line, or empty

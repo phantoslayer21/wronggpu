@@ -664,7 +664,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (c.backend == 3) {
         approx_a1_ = in_exact_;
         approx_a2_ = !fast_ && compact_head_;
-        kft = option(c, "k_ft");
+        kft = option_given(c, "k_ft") ? option(c, "k_ft") : std::string("wlo24_lp1");
         if (kft == "none") kft.clear();
         if (!kft.empty() && !k_filter_table_preset(kft.c_str(), &filter_params))
           quality_error = "unknown k_ft " + one_line(kft);
@@ -679,14 +679,16 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
             out_variant_ = kout;
         }
         h16_default_ = !option_given(c, "k_h16");
-        const std::string kh = h16_default_ ? "e1,e0,d0" : option(c, "k_h16");
+        const std::string kh = h16_default_ ? "e1,e0,d0,d1,e2,d2,e3,d3" : option(c, "k_h16");
         h16_asked_ = kh.empty() || kh == "none" || k_h16_list_ok(kh);
         if (h16_asked_ && kh != "none") h16_ = kh;
         if (!h16_asked_) left += "; k_h16 ignored (none or a comma list of the stages e1, e0, d0, d1, e2, d2, e3, d3)";
-        // k_f8 (Fast only, default off; on top of k_h16): the stages whose stage kernel also runs the FP8 products (__q)
-        const std::string kf8 = option(c, "k_f8");
-        if (!kf8.empty() && k_h16_list_ok(kf8)) f8d_ = kf8;
-        else if (!kf8.empty()) left += "; k_f8 ignored (a comma list of the stages e1, e0, d0, d1, e2, d2, e3, d3)";
+        // k_f8 (Fast only, default all eight stages on top of k_h16; empty or none disables it)
+        f8_default_ = !option_given(c, "k_f8");
+        const std::string kf8 = f8_default_ ? "e1,e0,d0,d1,e2,d2,e3,d3" : option(c, "k_f8");
+        f8_asked_ = kf8.empty() || kf8 == "none" || k_h16_list_ok(kf8);
+        if (f8_asked_ && kf8 != "none") f8d_ = kf8;
+        if (!f8_asked_) left += "; k_f8 ignored (none or a comma list of the stages e1, e0, d0, d1, e2, d2, e3, d3)";
         if (!approx_a1_) left += "; a1 not taken (the fast input stage was chosen)";
         if (!approx_a2_) left += fast_ ? "; a2 not taken (k_fast=1)" : "; a2 not taken (k_head=full)";
       } else {
@@ -1027,6 +1029,28 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
                     "); stage " + refused->name + " runs its Fast kernel";
         }
         if (!h16_on(refused->name)) kernels_after_h16_drop = d3d12_kernels();
+        continue;
+      }
+      // Default k_f8 (unset in Fast) is also an optimisation: if a driver refuses one of its __q pipelines, drop FP8
+      // for that stage back to its __h kernel instead of failing create.
+      const FastStage* refused_f8 = nullptr;
+      if (f8_default_) {
+        for (const FastStage& s : kFastStages) {
+          const std::string base = s.kernel;
+          if (k == base + "__q" || (s.kind != FastStageKind::Fixed && k == base + "__rodd__q")) {
+            refused_f8 = &s;
+            break;
+          }
+        }
+      }
+      if (refused_f8) {
+        if (f8d_on(refused_f8->name)) {
+          f8_drop(refused_f8->name);
+          f8_left_ += std::string("; ") + refused_f8->name + " stays without FP8 (" + k + " refused)";
+          notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: ") + k + " refused (" + dev_->err() +
+                    "); stage " + refused_f8->name + " stays without FP8";
+        }
+        if (!f8d_on(refused_f8->name)) kernels_after_h16_drop = d3d12_kernels();
         continue;
       }
       return dfail();
@@ -1495,6 +1519,15 @@ void KRuntime::h16_resolve() {
 
 bool KRuntime::f8d_on(const char* stage) const {
   return stage_list_has(f8d_, stage);
+}
+
+void KRuntime::f8_drop(const char* stage) {
+  std::string kept8;
+  for (const FastStage& s : kFastStages) {
+    if (std::strcmp(s.name, stage) == 0) continue;
+    if (f8d_on(s.name)) kept8 += (kept8.empty() ? "" : ",") + std::string(s.name);
+  }
+  f8d_ = kept8;
 }
 
 void KRuntime::h16_drop(const char* stage) {
