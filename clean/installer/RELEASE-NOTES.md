@@ -1,3 +1,12 @@
+## Unreleased
+
+- **Model K Fast (Direct3D 12)** defaults to FP16 accumulation (`k_h16`) and FP8 matrix products (`k_f8`) on all
+  eight stages (`e1,e0,d0,d1,e2,d2,e3,d3`), plus the tuned filter-shape table `k_ft=wlo24_lp1`. Override any of them
+  with `k_h16=<stages>`, `k_f8=<stages>`, or `k_ft=<preset>`, or pass `none` / empty to disable. Exact is unchanged.
+- Model K Fast on native D3D12 has an opt-in output experiment, `k_out=a5`, which relaxes intermediate rounding
+  barriers while keeping round-to-nearest on history, output, coordinate and table-index conversions and keeping the
+  per-sub-sample fallback.
+
 # WrongGPU 0.6.5
 
 Download **WrongGPU-0.6.5.zip** from the release page and extract it, then run **WrongGPU-0.6.5.exe** (see Quick start).

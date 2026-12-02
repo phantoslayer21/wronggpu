@@ -225,6 +225,15 @@ wg_frag wg_frag4(uint4 a)
 v8f wg_wmma_fp8(uint2 a, uint2 b, v8f c) { return wg_v8f_frag(wg_ags_mma(WG_AGS_FP8_F32, wg_frag2(a), wg_frag2(b), wg_frag_v8f(c))); }
 // D = A x B + C, 16x16x16, FP16 A / B, FP32 accumulate (v_wmma_f32_16x16x16_f16, HIP wg_wmma_f16).
 v8f wg_wmma_f16(uint4 a, uint4 b, v8f c) { return wg_v8f_frag(wg_ags_mma(WG_AGS_F16_F32, wg_frag4(a), wg_frag4(b), wg_frag_v8f(c))); }
+// D = A x B + C, 16x16x16, FP16 A / B and an FP16 accumulator C / D (v_wmma_f16_16x16x16_f16, HIP
+// __builtin_amdgcn_wmma_f16_16x16x16_f16_w32_gfx12). C and D are 8 FP16 values per lane in the layout of wg_to_f16
+// (element i in dword i / 2, low half first). The sum is rounded to FP16 after each of the instruction's four steps of
+// four products, not once (rdna4-study measurements/matrix-arithmetic.md section 8).
+uint4 wg_wmma_f16f16(uint4 a, uint4 b, uint4 c)
+{
+    const wg_frag d = wg_ags_mma(WG_AGS_F16_F16, wg_frag4(a), wg_frag4(b), wg_frag4(c));
+    return uint4(d.v[0], d.v[1], d.v[2], d.v[3]);
+}
 // wg_pack_q8* with the driver's conversion (v_cvt_pk_fp8_f32; the same bytes as the software ones above).
 uint2 wg_pack_q8_nc_ags(v8f d)
 {

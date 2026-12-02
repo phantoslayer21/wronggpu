@@ -60,9 +60,17 @@ WG_ARGS_END
 // output family (6 seeds, plain and special-value inputs): every FP16 output within 1 ulp of exact, about 1e-5 of the
 // values differ.
 #define ko_z (wg_grid_ >> 31)
+#if KO_FAST_VALU
+float kof(float x) { return x; }
+#else
 float kof(float x) { return asfloat(asuint(x) ^ ko_z); }
+#endif
 double kod(double x) { uint lo, hi; asuint(x, lo, hi); return asdouble(lo ^ ko_z, hi); }
+#if KO_FAST_VALU
+half koh(half x) { return x; }
+#else
 half koh(half x) { return asfloat16((uint16_t)(asuint16(x) ^ (uint16_t)ko_z)); }
+#endif
 uint kh2_u(half2 h) { const uint16_t2 v = asuint16(h); return (uint)v.x | ((uint)v.y << 16); }
 half2 kh2_h(uint u) { return asfloat16(uint16_t2((uint16_t)(u & 0xffffu), (uint16_t)(u >> 16))); }
 // FP16 pairs held as packed 32-bit words (low half = element 0, kp_*): every operation unpacks, operates on the half2
@@ -76,12 +84,16 @@ half kp_lo(uint u) { return asfloat16((uint16_t)(u & 0xffffu)); }
 half kp_hi(uint u) { return asfloat16((uint16_t)(u >> 16)); }
 uint kp_add(uint a, uint b) { return kh2_u(kh2_h(a) + kh2_h(b)); }
 uint kp_sub(uint a, uint b) { return kh2_u(kh2_h(a) - kh2_h(b)); }
+#if KO_FAST_VALU
+uint kp_mul(uint a, uint b) { return kh2_u(kh2_h(a) * kh2_h(b)); }
+#else
 // product rounded to FP16 as its own instruction, as fma(a, b, -0.0 ^ opaque zero): the addend is -0.0 in both halves at
 // run time (the same bits as the multiply: one rounding of the exact product, a zero product keeps its sign, NaN /
 // infinities / denormals as the multiply), unknown to the compiler: no fusion into a following add and no regrouping,
 // without the xor of the packed word (k_common.hlsli wgk_fm). Never directly into an FP16 -> FP32 conversion (kp_opq).
 half2 kp_nz2() { return kh2_h(0x80008000u ^ (ko_z * 0x10001u)); }
 uint kp_mul(uint a, uint b) { return kh2_u(mad(kh2_h(a), kh2_h(b), kp_nz2())); }
+#endif
 // product without the opaque, for products that feed only a multiply or a multiplicand (no add can absorb them; each use
 // checked in the ISA: the same v_mul_f16 / v_fma_f16 counts, no v_fma_mix*)
 uint kp_mul_n(uint a, uint b) { return kh2_u(kh2_h(a) * kh2_h(b)); }
@@ -90,11 +102,19 @@ uint kp_max(uint a, uint b) { return kh2_u(max(kh2_h(a), kh2_h(b))); }
 uint kp_sat_nz(uint a) { return kh2_u(min(max(kh2_h(a), (half2)0), (half2)1)); }
 uint kp_rni(uint a) { return kh2_u(round(kh2_h(a))); }
 uint kp_abs(uint a) { return a & 0x7fff7fffu; }
+#if KO_FAST_VALU
+uint kp_opq(uint a) { return a; }
+#else
 uint kp_opq(uint a) { return a ^ (ko_z * 0x10001u); }
+#endif
 // the same with one operand a scalar FP16 value used in both halves (no splatted register)
 uint kp_rsub_s(half s, uint a) { return kh2_u((half2)s - kh2_h(a)); }
 uint kp_add_s(uint a, half s) { return kh2_u(kh2_h(a) + (half2)s); }
+#if KO_FAST_VALU
+uint kp_mul_s(uint a, half s) { return kh2_u(kh2_h(a) * (half2)s); }
+#else
 uint kp_mul_s(uint a, half s) { return kh2_u(mad(kh2_h(a), (half2)s, kp_nz2())); }   // (fma form: see kp_mul)
+#endif
 uint kp_mul_s_n(uint a, half s) { return kh2_u(kh2_h(a) * (half2)s); }   // (no opaque: see kp_mul_n)
 uint kp_fma_s(uint a, half s, uint c) { return kh2_u(mad(kh2_h(a), (half2)s, kh2_h(c))); }
 uint kp_fma_ss(uint a, half s, half c) { return kh2_u(mad(kh2_h(a), (half2)s, (half2)c)); }
@@ -116,7 +136,11 @@ float kf_R(float t)
 }
 // kf_sat (x != x ? 0 : clamp(x, 0, 1), -0 kept) as HIP ko_sat (x == 0 ? x : med3(x, 0, 1)): equal for every input,
 // also with FTZ (a denormal compares equal to 0 and is passed through as kf_sat passes it)
+#if KO_FAST_VALU
+float ko_sat(float x) { return min(max(x, 0.0f), 1.0f); }
+#else
 float ko_sat(float x) { return x == 0.0f ? x : min(max(x, 0.0f), 1.0f); }
+#endif
 
 // ---- FP16 (k_fp.h kh_*; HLSL half arithmetic is v_*_f16 / v_pk_*_f16, round to nearest even, FP16 denormals kept) --
 // RN16 of an FP32 value (HIP kh_round / (_Float16) x = v_cvt_f16_f32); the D3D12 casts round toward zero.
@@ -143,7 +167,11 @@ uint kh_u(half h) { return (uint)asuint16(h); }
 half kh_exact(float x) { return (half)x; }
 // kh_sat (x != x ? 0 : clamp(x, 0, 1), -0 kept) as the clamp with a zero passed through: minNum / maxNum give +0 for NaN
 // and negative x, the zero test keeps -0 (as HIP's ko_sat for FP32)
+#if KO_FAST_VALU
+half kh_sat(half x) { return min(max(x, (half)0), (half)1); }
+#else
 half kh_sat(half x) { return x == (half)0 ? x : min(max(x, (half)0), (half)1); }
+#endif
 // a * b rounded to FP16 as its own instruction (no fusion into a following add: koh)
 half kh_mul(half a, half b) { return koh(a * b); }
 // kh_div: the correctly rounded FP32 quotient rounded to FP16 (innocuous double rounding)
@@ -196,7 +224,14 @@ half kh_div(half a, half b)
     float res = mad(mad(-fb, q, fa), r, q);
     [branch] if (((ua & 0x7f800000u) - 1u >= 0x7f7fffffu) || ((ub & 0x7f800000u) - 1u >= 0x7f7fffffu))
         res = q;
+#if KO_FAST_VALU
+    // k_out=a5: the native cast (the D3D12 cast rounds toward zero, no AGS scheduling barrier). The quotient is an
+    // intermediate: it feeds the luma blend, never a history store, the game output, a sample coordinate or the
+    // Gaussian table index. Those conversions (ko_f2h, kh_round) keep round to nearest even in every variant.
+    return (half)res;
+#else
     return kh_round(res);
+#endif
 }
 
 // ---- binary64 log / 2^x (k_fp.h kd_*) ---------------------------------------------------------------------------------
@@ -257,7 +292,11 @@ double kd_log(double x)
     p = fma(p, s2, asdouble(0x9999999Au, 0x3FC99999u));   // 1/5
     p = fma(p, s2, asdouble(0x55555555u, 0x3FD55555u));   // 1/3
     p = fma(p, s2, kd_one);
+#if KO_FAST_VALU
+    const double l = ((double)2.0 * s) * p;
+#else
     const double l = kod((double)2.0 * s) * p;   // 2 s p as (2 s) p
+#endif
     return fma((double)e, asdouble(0xFEFA39EFu, 0x3FE62E42u), l);
 }
 double kd_ldexp(double v, int n)
@@ -275,8 +314,13 @@ double kd_exp2(double y)
     if (y > 1100.0) return asdouble(0u, 0x7ff00000u);
     if (y < -1100.0) return 0.0;
     const double mg = asdouble(0u, 0x43380000u);   // 1.5 2^52: (y + mg) - mg = rint(y) for |y| < 2^51
+    // Range reduction relies on the rounding of y + mg.
     const double n = kod(y + mg) - mg;
+#if KO_FAST_VALU
+    const double r = (y - n) * asdouble(0xFEFA39EFu, 0x3FE62E42u);
+#else
     const double r = kod((y - n) * asdouble(0xFEFA39EFu, 0x3FE62E42u));
+#endif
     double p = kd_one;
     p = fma(p, r * asdouble(0x00000000u, 0x3FB00000u), kd_one);   // 1/16
     p = fma(p, r * asdouble(0x11111111u, 0x3FB11111u), kd_one);   // 1/15
