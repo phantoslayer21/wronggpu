@@ -150,7 +150,7 @@ void wgk_store_hidden(uint base, uint off_h, float h[4])
     } else {
         [unroll] for (int k3 = 0; k3 < 4; ++k3) pr[k3] = pe[k3];
     }
-    wg_st64(base, off_h * 2u, uint2(wg_f2h(pr[0]) | (wg_f2h(pr[1]) << 16), wg_f2h(pr[2]) | (wg_f2h(pr[3]) << 16)));
+    wg_mem.Store2((base + off_h * 2u) & (KB_LD_A16 ? ~7u : ~0u), uint2(wg_f2h(pr[0]) | (wg_f2h(pr[1]) << 16), wg_f2h(pr[2]) | (wg_f2h(pr[3]) << 16)));
 }
 
 #ifndef KB_BIAS32
@@ -392,6 +392,17 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if !KB_BASE_FORM
     const uint wl = lane * 8u;
     const uint pmix = KB_PREF ? P_mix + wgk_pin(pref) : P_mix;   // KB_PREF: the touched words arrive before the heads
+#endif
+// KB_MERGE_ROLL 1 (default 0): the 2x2 merge's K loop (4 C / 16 input tiles, e0: 8) stays a loop of KB_MERGE_STEP (1, 2 or 4) tiles per
+// iteration instead of being unrolled; the products and their order (k7 ascending) are the same. The loop has no tail: KTM is a multiple of 4.
+#ifndef KB_MERGE_ROLL
+#define KB_MERGE_ROLL 0
+#endif
+#ifndef KB_MERGE_STEP
+#define KB_MERGE_STEP 4
+#endif
+#if KB_MERGE_STEP != 1 && KB_MERGE_STEP != 2 && KB_MERGE_STEP != 4
+#error "KB_MERGE_STEP must be 1, 2 or 4 (k_block.hlsli: the merge loop has no tail and its tile arrays hold 4)"
 #endif
 #ifndef KB_GRPLATE
 #define KB_GRPLATE 0
@@ -665,9 +676,14 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
             const v8f b0 = wgk_widen8(wgk_ld8(P_bz, (uint)(16 * tt + 8 * hh)));
 #endif
             [unroll] for (int g = 0; g < G; ++g) m[g] = b0;
+            const int MST = KB_MERGE_ROLL ? KB_MERGE_STEP : 4;
+#if KB_MERGE_ROLL   // the K loop stays a loop (opaque trip count), KB_MERGE_STEP input tiles per iteration
+            [loop] for (int k7 = 0; k7 < KTM + (int)wgk_zero(); k7 += MST) {
+#else
             [unroll] for (int k7 = 0; k7 < KTM; k7 += 4) {   // in groups of 4 input tiles (HIP: unroll 4)
+#endif
                 uint4 wm[4], xm[G][4];
-                [unroll] for (int i = 0; i < 4; ++i) {
+                [unroll] for (int i = 0; i < MST; ++i) {
                     const int kt = k7 + i;
                     const int s = (16 * kt) / C, c0 = 16 * kt - s * C;
                     const int ft = (2 * gr + (s >> 1)) * 8 + 2 * gc + (s & 1);
@@ -678,7 +694,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #endif
                     [unroll] for (int g = 0; g < G; ++g) xm[g][i] = kb_ldl(lds_x + (uint)(g * XH + ft * C + c0 + 8 * hh));
                 }
-                [unroll] for (int i2 = 0; i2 < 4; ++i2)
+                [unroll] for (int i2 = 0; i2 < MST; ++i2)
                     [unroll] for (int g = 0; g < G; ++g) m[g] = wgk_mma(wm[i2], xm[g][i2], m[g]);
             }
             uint4 mo[G];
@@ -761,8 +777,8 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #endif
                 if (real[g]) {
                     const uint d = ((uint)(2 * gy[g]) * (uint)(2 * P_w) + (uint)(2 * gx[g] + hh)) * 4u;
-                    wg_st64(phead, d * 2u, uint2(a0 | (a1 << 16), rcv & 0xffffu));
-                    wg_st64(phead, (d + (uint)(2 * P_w) * 4u) * 2u, uint2(c0 | (c1 << 16), rcv >> 16));
+                    wg_mem.Store2((phead + d * 2u) & (KB_LD_A16 ? ~7u : ~0u), uint2(a0 | (a1 << 16), rcv & 0xffffu));
+                    wg_mem.Store2((phead + (d + (uint)(2 * P_w) * 4u) * 2u) & (KB_LD_A16 ? ~7u : ~0u), uint2(c0 | (c1 << 16), rcv >> 16));
                 }
             }
         }

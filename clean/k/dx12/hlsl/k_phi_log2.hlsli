@@ -11,7 +11,8 @@ float ki_phi_log2(float x)
         const float m = fold ? m0 * 0.5f : m0;
         const float e = (float)((int)(bits >> 23) - 127 + (int)fold);
         const int j = (int)round((m - 1.0f) * 128.0f) + 32;
-        const float inv = asfloat(KF_LOG_INV[j]);
+        const uint4 lt = KF_LOG_TAB[j];
+        const float inv = asfloat(lt.x);
         const float p = kf_pm(m, inv);
         const float t = p - 1.0f;
         const float dt = kf_fma(m, inv, -p);
@@ -23,8 +24,8 @@ float ki_phi_log2(float x)
                                        0.4808983470f), -0.7213475204f);
         const float dt_scaled = kf_fma(dt, kf_fma(-t, KF2_INV_LN2_H, KF2_INV_LN2_H),
                                        kf_fma(t, KF2_INV_LN2_L, lead_tail));
-        const float corr = kf_fma(kf_pm(t, t), q, dt_scaled + asfloat(KF_LOG_L[j]));
-        const kf2 v = kf2_fast_two_sum(asfloat(KF_LOG_H[j]), lead);
+        const float corr = kf_fma(kf_pm(t, t), q, dt_scaled + asfloat(lt.z));
+        const kf2 v = kf2_fast_two_sum(asfloat(lt.y), lead);
         const kf2 s = kf2_fast_two_sum(e, v.h);
         const kf2 r = kf2_fast_two_sum(s.h, (v.l + corr) + s.l);
 

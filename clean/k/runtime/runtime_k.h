@@ -132,6 +132,13 @@ class KRuntime {
   // the most windows stage m can have in a frame of this context or in the self-check's m case.
   bool split_m(bool rodd, void* params);
   bool split_alloc();
+  // k_split_wide (runtime option, native D3D12 device, e4 and d4 by default): the wide stages named in it as phase launches
+  // (k_split_<stage>_*, clean/k/dx12/kernels/k_block_split_wide.hlsl) in place of one k_stagew4_e4 / _d4 launch (NG = 4, at
+  // most 24 windows); launch() redirects them here, so network() and the create-time self-check both run them.
+  // split_wide_alloc (create): the phases' scratch, sized for 24 windows.
+  bool split_wide_on(const std::string& stage) const;
+  bool split_wide(const std::string& stage, bool rodd, void* params);
+  bool split_wide_alloc();
   int fill_ = -1;  // option k_fill (test hook): the byte every frame-written buffer and the histories start with
 
   WgRtConfig cfg_ = {};
@@ -204,6 +211,15 @@ class KRuntime {
   int split_cap_ = 0;
   DevPtr split_z_ = 0, split_x1_ = 0, split_a_ = 0, split_h_ = 0;
   size_t split_bytes_[4] = {0, 0, 0, 0};  // the bytes of split_z_, split_x1_, split_a_, split_h_ (split_alloc)
+  // runtime option k_split_wide (backend 3 only; default "e4,d4"): the split stages ("e4,d4" order, comma separated, or
+  // empty); split_wide_cap_: windows the scratch holds; split_wide_[5]: the phases' FP16 scratch Z, X1, A, H, XS
+  std::string split_wide_list_;
+  bool e0_mr_ = false;                  // k_e0_mr (on unless k_e0_mr=off): k_stage2_e0 runs as k_stage2_e0_mr (KB_MERGE_ROLL = 1)
+  bool e0_mr_default_ = false;          // k_e0_mr unset: a k_stage2_e0_mr pipeline the driver refuses falls back to k_stage2_e0
+  bool split_wide_order_test_ = false;  // option k_split_wide_test=order (developer builds only): W2 before W1, on purpose
+  int split_wide_cap_ = 0;
+  DevPtr split_wide_[5] = {0, 0, 0, 0, 0};
+  size_t split_wide_bytes_[5] = {0, 0, 0, 0, 0};
   std::string smx_note_;
   std::string smx_test_;  // option k_smx_test (developer builds only)
   std::string notes_;  // notes of create for the caller's log (notes()), one per line, or empty
