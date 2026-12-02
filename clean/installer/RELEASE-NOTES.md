@@ -3,6 +3,9 @@
 - **Model K Fast (Direct3D 12)** uses FP16 accumulation in stages `e1,e0,d0` by default. Set `k_h16=<stages>`
   to choose a different list, or `k_h16=none` to use the original stage kernels. The optional stages are
   `d1,e2,d2,e3,d3`. Set `k_f8=<stages>` to use FP8 on any selected FP16 stage.
+- Model K Fast on native D3D12 has an opt-in output experiment, `k_out=a5`, which relaxes intermediate rounding
+  barriers while keeping round-to-nearest on history, output, coordinate and table-index conversions and keeping the
+  per-sub-sample fallback.
 
 # WrongGPU 0.6.5
 

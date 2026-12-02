@@ -94,6 +94,48 @@ class TestFastCreate(unittest.TestCase):
         self.assertIn("k_stage2_e0", got["prepared"])
         self.assertIn("k_stage2_e1", got["prepared"])
 
+    def test_k_out_selects_a_fast_pixel_pipeline(self):
+        cases = (
+            ("k_mode=fast;k_out=a5", "a5", "k_out=a5 (opt-in output approximation)"),
+            ("k_mode=fast", "a2", None),
+            ("k_mode=fast;k_out=off", "a2", None),
+            ("k_mode=fast;k_out=a2", "a2", "k_out ignored (off or a5)"),
+            ("k_mode=fast;k_out=a3", "a2", "k_out ignored (off or a5)"),
+            ("k_mode=fast;k_out=a4", "a2", "k_out ignored (off or a5)"),
+            ("k_mode=fast;k_out=a5;k_head=full", None, "k_out ignored (requires the a2 compact output path)"),
+            ("k_mode=exact;k_out=a5", None, None),
+            ("k_out=a5", None, None),
+            ("k_mode=fast;k_out=a5;k_approx=a2", "a2", None),
+            ("k_approx=off;k_mode=fast;k_out=a5", "a5", "k_out=a5 (opt-in output approximation)"),
+            ("k_mode=fast;k_approx=off;k_out=a5", None, None),
+        )
+        for direct in (False, True):
+            for opts, suffix, note in cases:
+                with self.subTest(direct=direct, opts=opts):
+                    got = create(opts, frame=not direct, direct=direct)
+                    self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
+                    kernel = "k_out_pixel" + ("" if "k_head=full" in opts else "_c")
+                    if direct:
+                        kernel += "_direct"
+                    if suffix:
+                        kernel += "__" + suffix
+                    self.assertIn(kernel, got["prepared"])
+                    self.assertEqual({k: n for k, n in got["launched"].items() if k.startswith("k_out_pixel")},
+                                     {kernel: 1})
+                    if note:
+                        self.assertIn(note, got["notes"])
+                    else:
+                        self.assertNotIn("k_out", got["notes"])
+
+    def test_k_out_pipeline_is_required_only_when_selected(self):
+        victim = "k_out_pixel_c__a5"
+        default = create("k_mode=fast", fails=[victim], drop=[victim], frame=True)
+        self.assertEqual(default["created"], "1", default)
+        for got in (create("k_mode=fast;k_out=a5", drop=[victim]),
+                    create("k_mode=fast;k_out=a5", fails=[victim])):
+            self.assertEqual(got["created"], "0", got)
+            self.assertIn(victim, got["error"])
+
     def test_fast_defaults_to_three_fp16_stages(self):
         stages = {"k_stage2_e1__h", "k_stage2_e0__h", "k_stage2_d0_hp__h"}
         got = create("k_mode=fast", frame=True)

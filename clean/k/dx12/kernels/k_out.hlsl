@@ -56,6 +56,10 @@
 // @wg-kernel k_out_pixel_c__a2 co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 defines=KO_COMPACT=1,KO_APPROX=1
 // @wg-kernel k_out_color_direct__a2 co=k_io.co entry=k_out_color block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 rs=direct defines=WG_DIRECT_TEXTURES=1,KO_APPROX=1
 // @wg-kernel k_out_pixel_c_direct__a2 co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 rs=direct defines=KO_COMPACT=1,WG_DIRECT_TEXTURES=1,KO_APPROX=1
+// The __a5 forms (runtime option k_out=a5 with k_mode=fast): relaxed intermediate rounding while keeping the
+// per-sub-sample best-E fallback.
+// @wg-kernel k_out_pixel_c__a5 co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 defines=KO_COMPACT=1,KO_APPROX=1,KO_FAST_VALU=1
+// @wg-kernel k_out_pixel_c_direct__a5 co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 rs=direct defines=KO_COMPACT=1,WG_DIRECT_TEXTURES=1,KO_APPROX=1,KO_FAST_VALU=1
 #include "wg_platform.hlsli"
 #if defined(WG_DIRECT_TEXTURES)
 #include "native_direct.hlsli"
@@ -137,7 +141,9 @@ float4 ko_bilinear_hc(int w, int h, float cx, float cy)
 // for both pairs (dv and its products formed once). Every value is the one ko_each_E formed, half by half.
 uint kp_fma_s1(half a, uint b, uint c) { return kh2_u(mad((half2)a, kh2_h(b), kh2_h(c))); }   // a in both halves
 uint kp_fma_ssp(half a, half s, uint c) { return kh2_u(mad((half2)a, (half2)s, kh2_h(c))); }
+#if !KO_FAST_VALU
 half kh_nz() { return asfloat16((uint16_t)(0x8000u ^ ko_z)); }   // -0.0 through the opaque zero (as kp_nz2's halves)
+#endif
 void ko_line_E(int mode, int l, uint xs2, half Ys0, half Ys1, bool O, half v0, half v0u, half col, half tA, half tB,
                half tC, out uint E0[3], out uint E1[3])
 {
@@ -164,7 +170,11 @@ void ko_line_E(int mode, int l, uint xs2, half Ys0, half Ys1, bool O, half v0, h
         const half ln = v0u + (half)l;
         const half dv0 = ln - Ys0, dv1 = ln - Ys1;
         const half t2v0 = (dv0 * dv0) * tA, t2v1 = (dv1 * dv1) * tA;
+#if KO_FAST_VALU
+        const half t3v0 = dv0 * tB, t3v1 = dv1 * tB;
+#else
         const half t3v0 = mad(dv0, tB, kh_nz()), t3v1 = mad(dv1, tB, kh_nz());
+#endif
         uint du = kp_rsub_s(col, xs2);
         uint mm0 = kp_fma_ss(du, t3v0, t2v0), mm1 = kp_fma_ss(du, t3v1, t2v1);
         [unroll] for (int tc = 0; tc < 3; ++tc) {

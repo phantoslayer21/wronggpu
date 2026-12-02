@@ -662,6 +662,15 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (c.backend == 3) {
         approx_a1_ = in_exact_;
         approx_a2_ = !fast_ && compact_head_;
+        const std::string kout = option(c, "k_out");
+        if (!kout.empty() && kout != "off") {
+          if (kout != "a5")
+            left += "; k_out ignored (off or a5)";
+          else if (!approx_a2_)
+            left += "; k_out ignored (requires the a2 compact output path)";
+          else
+            out_variant_ = kout;
+        }
         h16_default_ = !option_given(c, "k_h16");
         const std::string kh = h16_default_ ? "e1,e0,d0" : option(c, "k_h16");
         h16_asked_ = kh.empty() || kh == "none" || k_h16_list_ok(kh);
@@ -678,6 +687,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       }
       approx_note_ = std::string("model K: k_mode=fast") + (approx_a1_ || approx_a2_ ? approx_tag() : std::string()) +
                      (approx_a1_ || approx_a2_ ? " (the faster mode; Exact is the standard path)" : "") + left +
+                     (out_variant_.empty() ? std::string() : "; k_out=" + out_variant_ + " (opt-in output approximation)") +
                      (approx_a1_ ? std::string("; a1 applies to the tiled input stage, frames on the legacy input path "
                                                "run the standard input stage")
                                  : std::string());
@@ -1846,8 +1856,10 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
     }
     if (native_direct_ && io_kernel) kname_buf += "_direct";
     if (approx_a1_ && kname_buf.rfind("kx/k_in_tiled", 0) == 0) kname_buf += "__a1";
-    if (approx_a2_ && (kname_buf.rfind("k_out_color", 0) == 0 || kname_buf.rfind("k_out_pixel_c", 0) == 0))
-      kname_buf += "__a2";
+    if (approx_a2_) {
+      if (kname_buf.rfind("k_out_color", 0) == 0) kname_buf += "__a2";
+      else if (kname_buf.rfind("k_out_pixel_c", 0) == 0) kname_buf += approx_out_pixel_suffix();
+    }
     return kname_buf.c_str();
   };
   // backend 1 (the host emulator) has no tiled input kernels; HIP (0) and the D3D12 devices (2 hybrid, 3 native) do
@@ -2025,6 +2037,10 @@ bool KRuntime::options_ok_direct() {
   return true;
 }
 
+std::string KRuntime::approx_out_pixel_suffix() const {
+  return out_variant_.empty() ? "__a2" : "__" + out_variant_;
+}
+
 std::vector<std::string> KRuntime::d3d12_kernels() const {
   const std::string d = native_direct_ ? "_direct" : "";
   std::vector<std::string> v;
@@ -2044,7 +2060,7 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
   }
   if (approx_a2_) {  // k_approx=a2 (opt-in)
     v.push_back("k_out_color" + d + "__a2");
-    if (compact_head_) v.push_back("k_out_pixel_c" + d + "__a2");
+    if (compact_head_) v.push_back("k_out_pixel_c" + d + approx_out_pixel_suffix());
   }
   // the legacy input kernels: a render size above 0.68 x the output (up to 1.0, native AA / DLAA), a jitter outside
   // [-0.5, 0.5], or input_tiled=0 (k_in_reset reads buffers only: no direct form)
