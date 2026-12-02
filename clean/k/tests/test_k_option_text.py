@@ -54,7 +54,8 @@ class TestKOptionText(unittest.TestCase):
         self.assertEqual(re.findall(r'approx_note_ \+= std::string\("; (k_h16|k_f8)="\)', src), ["k_h16", "k_f8"])
         self.assertIn('approx_note_ = "model K: k_mode=exact (the standard path)";', src)
         # k_h16 defaults in Fast only and distinguishes an absent option from an explicit empty value.
-        self.assertIn('option_given(c, "k_h16") ? option(c, "k_h16") : "e1,e0,d0"', fast)
+        self.assertIn('h16_default_ = !option_given(c, "k_h16");', fast)
+        self.assertIn('h16_default_ ? "e1,e0,d0" : option(c, "k_h16")', fast)
         self.assertIn('"; k_h16 ignored (none or a comma list of the stages ', fast)
         self.assertEqual(src.count('option(c, "k_h16")'), 1)
         self.assertEqual(src.count("h16_ = kh;"), 1)

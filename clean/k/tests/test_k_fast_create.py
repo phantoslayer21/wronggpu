@@ -204,6 +204,27 @@ class TestFastCreate(unittest.TestCase):
         self.assertIn("k_stage2_d0_hp", got["launched"])
         self.assertNotIn("k_stage2_d0_hp__h", got["launched"])
 
+        opts = "k_mode=fast;k_f8=e1,e0,d0"
+        kernels = {"e1": "k_stage2_e1", "e0": "k_stage2_e0", "d0": "k_stage2_d0_hp"}
+        for stage, kernel in kernels.items():
+            with self.subTest(stage=stage, fp8=True):
+                fails = (kernel + "__h", kernel + "__q")
+                got = create(opts, fails=fails, frame=True)
+                self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
+                self.assertIn(kernel, got["launched"])
+                self.assertNotIn(kernel + "__q", got["prepared"])
+                self.assertEqual({k for k in got["launched"] if k.endswith("__q")},
+                                 {k + "__q" for s, k in kernels.items() if s != stage})
+                kept = ",".join(s for s in kernels if s != stage)
+                self.assertIn("k_f8=" + kept, got["kernels"].split())
+
+        for options, fails in ((opts, ("k_stage2_e1__q",)),
+                               (opts + ";k_h16=e1,e0,d0", ("k_stage2_e1__h", "k_stage2_e1__q"))):
+            with self.subTest(options=options, fails=fails):
+                got = create(options, fails=fails)
+                self.assertEqual(got["created"], "0")
+                self.assertIn("CreateComputePipelineState(" + fails[0], got["error"])
+
     def test_k_h16_follows_the_shader_set(self):
         pre = ("k_stage2_e1__h", "k_stage2_e0__h", "k_stage2_d0_hp__h")
         got = create("k_mode=fast;k_h16=e1,e0,d0", drop=pre)

@@ -976,7 +976,11 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // the native device prepares (loads, verifies and compiles) every kernel this context can select now: a missing or
   // corrupt shader fails create here, not at the first frame
   if (c.backend == 3) {
+    std::vector<std::string> kernels_after_h16_drop;
     for (const std::string& k : d3d12_kernels()) {
+      if (!kernels_after_h16_drop.empty() &&
+          std::find(kernels_after_h16_drop.begin(), kernels_after_h16_drop.end(), k) == kernels_after_h16_drop.end())
+        continue;
       if (dev_->prepare(k)) continue;
       // Default k_h16 (unset in Fast) is an optimisation: if a driver refuses one of its __h pipelines, drop that
       // stage back to the stock kernel instead of failing create.
@@ -999,6 +1003,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
           notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: ") + k + " refused (" + dev_->err() +
                     "); stage " + refused->name + " runs its Fast kernel";
         }
+        if (!h16_on(refused->name)) kernels_after_h16_drop = d3d12_kernels();
         continue;
       }
       return dfail();
