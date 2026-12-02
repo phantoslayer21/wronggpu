@@ -654,6 +654,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // compact head, both on the native D3D12 device only); what it cannot take runs the standard path, said in a note, never
   // a refusal. "exact": the standard path. A k_approx item after the k_mode item (later in runtime_options, or in
   // WG_RUNTIME_OPTIONS, which comes after them) decides instead. Neither given: the standard path, as before.
+  KFilterTableParams filter_params;
+  std::string kft, quality_error;
   const long kmode_at = option_pos(c, "k_mode"), kapprox_at = option_pos(c, "k_approx");
   if (kmode_at >= 0 && kmode_at > kapprox_at) {
     const std::string kmode = option(c, "k_mode");
@@ -662,6 +664,11 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (c.backend == 3) {
         approx_a1_ = in_exact_;
         approx_a2_ = !fast_ && compact_head_;
+        kft = option(c, "k_ft");
+        if (kft == "none") kft.clear();
+        if (!kft.empty() && !k_filter_table_preset(kft.c_str(), &filter_params))
+          quality_error = "unknown k_ft " + one_line(kft);
+        ft_level_off_ = filter_params.level_offset;
         const std::string kout = option(c, "k_out");
         if (!kout.empty() && kout != "off") {
           if (kout != "a5")
@@ -687,6 +694,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       }
       approx_note_ = std::string("model K: k_mode=fast") + (approx_a1_ || approx_a2_ ? approx_tag() : std::string()) +
                      (approx_a1_ || approx_a2_ ? " (the faster mode; Exact is the standard path)" : "") + left +
+                     (!kft.empty() ? "; k_ft=" + kft + " (tuned filter table)" : std::string()) +
                      (out_variant_.empty() ? std::string() : "; k_out=" + out_variant_ + " (opt-in output approximation)") +
                      (approx_a1_ ? std::string("; a1 applies to the tiled input stage, frames on the legacy input path "
                                                "run the standard input stage")
@@ -725,6 +733,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
                                              "run the standard input stage")
                                : std::string());
   }
+  if (!quality_error.empty()) return fail("model K: " + quality_error);
   const std::string krule = option(c, "k_expo_rule");
   if (!krule.empty() && krule != "spec" && krule != "v051")
     return fail("model K: unknown k_expo_rule " + krule + " (spec or v051)");
@@ -971,7 +980,11 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // the filter-shape table (spec 43 section 7) of every level, computed once; a frame reads its level's set
   if (!measure_only_) {
     std::vector<uint16_t> tab((size_t)8 * kFilterEntries * kFilterValues);
-    for (int l = 0; l < 8; ++l) k_filter_table(l, 1, tab.data() + (size_t)l * kFilterEntries * kFilterValues);
+    for (int l = 0; l < 8; ++l) {
+      uint16_t* level_table = tab.data() + (size_t)l * kFilterEntries * kFilterValues;
+      if (kft.empty()) k_filter_table(l, 1, level_table);
+      else k_filter_table_tuned(l, filter_params, level_table);
+    }
     if (!dev_->upload(tables_, tab.data(), tab.size() * 2)) return dfail();
   }
   if (s_table) {
@@ -1950,7 +1963,7 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
   if (!mark(3)) return false;
   // interop option handover=staged: the output stage is next (FrameIo.out_signal)
   if (io && io->out_signal && !dev_->signal_fence(io->out_signal, io->out_signal_value)) return dfail();
-  const int level = k_filter_level(rw, rh, W_, H_);
+  const int level = std::clamp(k_filter_level(rw, rh, W_, H_) + ft_level_off_, 0, 7);
   KOutParams op = {};
   op.f = fin;
   op.N = net_["OUT"];

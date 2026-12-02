@@ -63,6 +63,9 @@ class TestKOptionText(unittest.TestCase):
         self.assertIn('option(c, "k_f8")', fast)
         self.assertEqual(src.count('option(c, "k_f8")'), 1)
         self.assertEqual(src.count("f8d_ = kf8;"), 1)
+        # k_ft (the tuned filter-shape table) is read in the fast branch only
+        self.assertIn('option(c, "k_ft")', fast)
+        self.assertEqual(src.count('option(c, "k_ft")'), 1)
         # the approximation flags start off: without k_mode / k_approx nothing turns them on
         with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.h"), encoding="utf-8") as f:
             hdr = f.read()

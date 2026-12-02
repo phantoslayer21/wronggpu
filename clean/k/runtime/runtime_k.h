@@ -192,6 +192,7 @@ class KRuntime {
   // ("a1": the tiled input stage on the transcendental unit, kernels kx/k_in_tiled*__a1)
   bool approx_a1_ = false;
   bool approx_a2_ = false;  // "a2": the output stage (k_out_color, k_out_pixel_c) with KO_APPROX, kernels *__a2
+  int ft_level_off_ = 0;    // k_ft (Fast only): level offset added to k_filter_level (clamped to 0..7)
   std::string out_variant_;  // k_out (Fast only): empty or a5
   std::string approx_out_pixel_suffix() const;
   // k_h16 (k_mode=fast on the native D3D12 device only; default e1,e0,d0, empty or none disables it): a comma list of
