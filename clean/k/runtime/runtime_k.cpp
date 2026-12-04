@@ -642,12 +642,15 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   if (!kswt.empty()) return fail("model K: k_split_wide_test is a test hook of developer builds only");
 #endif
   // SMX-SELFCHECK-SOURCE END
-  // k_e0_mr=on (the native D3D12 device, backend 3; off by default): stage e0's two-window kernel k_stage2_e0 runs as k_stage2_e0_mr
-  // (clean/k/dx12/kernels/k_block.hlsl: KB_MERGE_ROLL = 1, the merge's K loop kept as a loop of one tile; the same products in the same order)
+  // k_e0_mr (the native D3D12 device, backend 3; on by default): stage e0's two-window kernel k_stage2_e0 runs as k_stage2_e0_mr
+  // (clean/k/dx12/kernels/k_block.hlsl: KB_MERGE_ROLL = 1, the merge's K loop kept as a loop of one tile; the same products in the same
+  // order, byte-identical output). Unset, a pipeline the driver refuses falls back
+  // to k_stage2_e0 with a note (a port missing from the shader set stays an error); k_e0_mr=on keeps the refusal, k_e0_mr=off never takes it
   {
     const std::string mr = option(c, "k_e0_mr");
     if (!mr.empty() && mr != "on" && mr != "off") return fail("model K: k_e0_mr must be on or off");
-    e0_mr_ = c.backend == 3 && mr == "on";
+    e0_mr_ = c.backend == 3 && mr != "off";
+    e0_mr_default_ = e0_mr_ && mr.empty();
   }
   // k_fill=<0..255> (test use, changes no value a frame writes): every buffer a frame writes and both history copies are
   // filled with this byte after allocation, before the first frame, so that a test with a different byte per backend
@@ -845,12 +848,19 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (dev_->prepare(k)) continue;
       // the default split wide stages are an optimisation: a refused phase pipeline sends its stage back to the one launch
       // (k_stagew4_<stage>, prepared in this loop; the same bytes); an explicit k_split_wide keeps the refusal
-      if (!(split_wide_default_ && wide_phase(k))) return dfail();
-      const std::string stage = k.substr(8, 2);
-      if (!split_wide_on(stage)) continue;
-      split_wide_list_ = split_wide_list_ == stage ? std::string() : stage == "e4" ? "d4" : "e4";
-      notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: ") + k + " refused (" + dev_->err() + "); stage " + stage +
-                " takes the one launch (k_stagew4_" + stage + "), output unchanged";
+      if (split_wide_default_ && wide_phase(k)) {
+        const std::string stage = k.substr(8, 2);
+        if (!split_wide_on(stage)) continue;
+        split_wide_list_ = split_wide_list_ == stage ? std::string() : stage == "e4" ? "d4" : "e4";
+        notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: ") + k + " refused (" + dev_->err() + "); stage " + stage +
+                  " takes the one launch (k_stagew4_" + stage + "), output unchanged";
+        continue;
+      }
+      // the default rolled e0 is an optimisation: a driver that refuses its pipeline gets the plain e0 (prepared in this loop)
+      if (!(e0_mr_default_ && k == "k_stage2_e0_mr")) return dfail();
+      e0_mr_ = false;
+      notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: k_stage2_e0_mr refused (") + dev_->err() +
+                "); stage e0 runs k_stage2_e0";
     }
     prepared_ = true;
   }
