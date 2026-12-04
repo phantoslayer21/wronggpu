@@ -85,7 +85,9 @@ cases match, else the `__rodd` ports when theirs all do (kernels line `smx=rodd(
 
 Before that, native create prepares every kernel the context can select (`Device::prepare`: the shader loaded, its
 SHA-256 checked against the manifest, its pipeline compiled), the fixed-weight stages e0, e1 and d0 included: a missing
-or corrupt shader fails create in one line naming it, not the first frame.
+or corrupt shader fails create in one line naming it, not the first frame. Two defaults fall back instead (`k_split_wide`'s
+phase kernels and `k_stage2_e0_mr`, below): a kernel the manifest lacks still fails create, but a pipeline of theirs that fails
+to prepare (refused, or its shader file missing or damaged) gives the one-launch kernel, with a note.
 
 The reference is bound to its sources: `k_smx_selfcheck.h` records `kSourceDigest`, the SHA-256 of the self-check
 kernels' `@wg-kernel` lines, their sources' include closure, the runtime regions marked `SMX-SELFCHECK-SOURCE` (the cases,
@@ -145,7 +147,8 @@ against the unchanged HIP reference hashes (kernels line `split_wide=e4,d4`); a 
 (`k_stagew2_e4`, `k_stagew2_d4`: 4K output and some ultrawide frames) keeps its one launch. If the self-check fails on the split
 form, create retries it with the stages on their one launches (then, as for `k_split`, without the stage m split) and, when a
 retry passes, keeps that form and says so in one note of create; when every retry fails, create refuses. With
-`k_split_wide` unset, a phase kernel the driver rejects sends only its stage back to the one launch, with a note; with the
+`k_split_wide` unset, a phase kernel that fails to prepare (the driver rejects its pipeline, or its shader file is missing or
+damaged) sends only its stage back to the one launch, with a note; with the
 option set it refuses create. Also with it unset, a phase port with another argument signature refuses create before any
 kernel is prepared (as a phase port the manifest lacks does, set or unset). A split scratch that cannot be allocated refuses create (`k_split_wide=off` is the way back).
 The scratch (3 MiB per context) is allocated at create. `k_split_wide_test=order` (developer builds) launches W2 before W1 so a card run can show the

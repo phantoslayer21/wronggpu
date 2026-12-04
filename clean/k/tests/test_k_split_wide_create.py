@@ -129,7 +129,7 @@ class TestSplitWideCreate(unittest.TestCase):
 
     def test_a_phase_port_signature_is_checked_by_default(self):
         """A phase port with another argument signature refuses create before anything is prepared or launched: the default's
-        fallback is for a refused pipeline only. With the option set or off, this check is not made."""
+        fallback is only for a pipeline that fails to prepare (refused, or a missing or damaged shader file). With the option set or off, this check is not made."""
         victims = self.phases(create())
         self.assertEqual(len(victims), 12, victims)
         for victim in victims:

@@ -644,7 +644,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // SMX-SELFCHECK-SOURCE END
   // k_e0_mr (the native D3D12 device, backend 3; on by default): stage e0's two-window kernel k_stage2_e0 runs as k_stage2_e0_mr
   // (clean/k/dx12/kernels/k_block.hlsl: KB_MERGE_ROLL = 1, the merge's K loop kept as a loop of one tile; the same products in the same
-  // order, byte-identical output). Unset, a pipeline the driver refuses falls back
+  // order, byte-identical output). Unset, a k_stage2_e0_mr pipeline that fails to prepare (refused by the driver, or its
+  // shader file missing or damaged) falls back
   // to k_stage2_e0 with a note (a port missing from the shader set stays an error); k_e0_mr=on keeps the refusal, k_e0_mr=off never takes it
   {
     const std::string mr = option(c, "k_e0_mr");
@@ -831,10 +832,11 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   }
   if (!dev_->sync()) return dfail();
   // the native device prepares (loads, verifies and compiles) every kernel this context can select now: a missing or
-  // corrupt shader fails create here, not at the first frame
-  // (k_split_wide's phase kernels included, as k_split's, with one exception: with k_split_wide unset, a phase pipeline
-  // that fails to prepare, refused or from a missing or damaged shader file, sends its stage back to the one launch with
-  // a note; k_split_wide=off is the way back)
+  // corrupt shader fails create here, not at the first frame, with two exceptions under the defaults. With k_split_wide
+  // unset, a phase pipeline (k_split_e4_* / k_split_d4_*) that fails to prepare (refused, or its shader file missing or
+  // damaged) sends its stage back to the one launch with a note; with k_e0_mr unset, k_stage2_e0_mr likewise falls back to
+  // k_stage2_e0. A kernel the manifest lacks, or a phase port with another argument signature, still fails create. An
+  // explicit option keeps the refusal; k_split_wide=off and k_e0_mr=off are the way back.
   if (c.backend == 3) {
     auto wide_phase = [](const std::string& k) {
       return k.compare(0, 8, "k_split_") == 0 && k.size() > 10 && (k[8] == 'e' || k[8] == 'd') && k[9] == '4';
@@ -846,7 +848,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
         if (wide_phase(k) && !dev_->require_d3d12_port(k, "s184:p19.b32,p,p,p,p,p")) return dfail();
     for (const std::string& k : d3d12_kernels()) {
       if (dev_->prepare(k)) continue;
-      // the default split wide stages are an optimisation: a refused phase pipeline sends its stage back to the one launch
+      // the default split wide stages are an optimisation: a phase pipeline that fails to prepare (refused, or a missing or
+      // damaged shader file) sends its stage back to the one launch
       // (k_stagew4_<stage>, prepared in this loop; the same bytes); an explicit k_split_wide keeps the refusal
       if (split_wide_default_ && wide_phase(k)) {
         const std::string stage = k.substr(8, 2);
@@ -856,7 +859,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
                   " takes the one launch (k_stagew4_" + stage + "), output unchanged";
         continue;
       }
-      // the default rolled e0 is an optimisation: a driver that refuses its pipeline gets the plain e0 (prepared in this loop)
+      // the default rolled e0 is an optimisation: a k_stage2_e0_mr pipeline that fails to prepare (as above) gives the plain
+      // e0 (prepared in this loop)
       if (!(e0_mr_default_ && k == "k_stage2_e0_mr")) return dfail();
       e0_mr_ = false;
       notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: k_stage2_e0_mr refused (") + dev_->err() +
