@@ -190,11 +190,11 @@ WG_KERNEL(k_out_pixel_c)
 {
     WG_SETUP();
     const int W16 = kio_ceil16(f_W), H16 = kio_ceil16(f_H);
-    const int lane = (int)wg_lane_id(), tiles_x = (W16 + 63) / 64;
-    const int tile = (int)wg_block_id();
-    const int x_raw = (tile % tiles_x) * 64 + (lane & 63);
+    const int lane = (int)wg_lane_id(), tiles_x = (int)(((uint)W16 + 63u) >> 6);
+    const uint utx = (uint)tiles_x, utile = wg_block_id();
+    const int x_raw = (int)(utile % utx) * 64 + (lane & 63);
     const bool active = x_raw < W16;
-    const int x = active ? x_raw : W16 - 1, y = (tile / tiles_x) * 2 + wg_uniform(lane >> 6);
+    const int x = active ? x_raw : W16 - 1, y = (int)(utile / utx) * 2 + wg_uniform(lane >> 6);
     const bool hdr = (f_flags & KIO_HDR) != 0, mvlo = (f_flags & KIO_MVLO) != 0;
     const float px = (float)x + 0.5f, py = (float)y + 0.5f;
     const float rho = ko_rho();
@@ -212,8 +212,8 @@ WG_KERNEL(k_out_pixel_c)
 #endif
 
     // 4.1 local origin, 4.3 current-colour taps
-    const float o_x = kf_R(mad((float)(16 * (x / 16)) + 0.5f, u_rhox, u_jmx)) - 4.0f;
-    const float o_y = kf_R(mad((float)(16 * (y / 16)) + 0.5f, u_rhoy, u_jmy)) - 4.0f;
+    const float o_x = kf_R(mad((float)(x & ~15) + 0.5f, u_rhox, u_jmx)) - 4.0f;
+    const float o_y = kf_R(mad((float)(y & ~15) + 0.5f, u_rhoy, u_jmy)) - 4.0f;
     const float Pxf = mad(px, u_rhox, u_jmx) - o_x, Pyf = mad(py, u_rhoy, u_jmy) - o_y;
     const half Ux = kh_round(Pxf), Uy = kh_round(Pyf);
     half cbar0, cbar1, cbar2, cbar3;
@@ -389,13 +389,13 @@ WG_KERNEL(k_out_pixel_c)
     int qs[2];
     [unroll] for (int c = 0; c < 2; ++c) {
         const half z = ko_selector_normalize(c == 0 ? nv0 : nv1);
-        const int qv = (int)(float)round(kh_mul(z, (half)8)) + 8;
+        const int qv = (int)(float)round(z * (half)8) + 8;
         qs[c] = ki_max(ki_min(qv, 15), 0);
     }
     const bool F0 = (float)kh_bits(0x251fu) > m0;   // (float)(h16)0.02f
     const bool F1 = m0 < 0.25f && alpha < 0.25f;
     const int tix = (16 * qs[0] + qs[1]) + 256 * ((int)F0 + 2 * (int)F1 + 4 * (int)F2);
-    const uint4 ent = wg_ld128(p_table, (uint)tix * 16u);
+    const uint4 ent = wg_mem.Load4(((p_table >> 4) + (uint)tix) << 4);
     const half tA = kh_bits(ent.x & 0xffffu), tC = kh_bits(ent.x >> 16), tB = kh_bits(ent.y & 0xffffu);
     const half tS = kh_bits(ent.y >> 16), tK = kh_bits(ent.z >> 16), tk6 = kh_bits(ent.w & 0xffffu);
     const bool O = (ent.z & 0xffffu) != 0u;

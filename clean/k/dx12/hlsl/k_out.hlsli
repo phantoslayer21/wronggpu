@@ -101,7 +101,7 @@ bool kf_finite(float x) { return (asuint(x) & 0x7f800000u) != 0x7f800000u; }   /
 int ki_min(int a, int b) { return a < b ? a : b; }
 int ki_max(int a, int b) { return a > b ? a : b; }
 int ko_clampi(int i, int n) { return ki_max(ki_min(i, n - 1), 0); }
-int kio_ceil16(int n) { return (n + 15) / 16 * 16; }
+int kio_ceil16(int n) { return (n + 15) & ~15; }
 // R(t): round half away from zero
 float kf_R(float t)
 {
