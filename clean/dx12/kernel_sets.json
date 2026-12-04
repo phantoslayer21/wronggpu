@@ -465,6 +465,54 @@
    "k_io.co"
   ],
   [
+   "k_split_d4_attn",
+   "k_block_wide.co"
+  ],
+  [
+   "k_split_d4_attn__rodd",
+   "k_block_wide.co"
+  ],
+  [
+   "k_split_d4_expand",
+   "k_block_wide.co"
+  ],
+  [
+   "k_split_d4_w1",
+   "k_block_wide.co"
+  ],
+  [
+   "k_split_d4_w2",
+   "k_block_wide.co"
+  ],
+  [
+   "k_split_d4_wo",
+   "k_block_wide.co"
+  ],
+  [
+   "k_split_e4_attn",
+   "k_block_wide.co"
+  ],
+  [
+   "k_split_e4_attn__rodd",
+   "k_block_wide.co"
+  ],
+  [
+   "k_split_e4_merge",
+   "k_block_wide.co"
+  ],
+  [
+   "k_split_e4_w1",
+   "k_block_wide.co"
+  ],
+  [
+   "k_split_e4_w2",
+   "k_block_wide.co"
+  ],
+  [
+   "k_split_e4_wo",
+   "k_block_wide.co"
+  ],
+  [
    "k_split_m_attn",
    "k_block_wide.co"
   ],
