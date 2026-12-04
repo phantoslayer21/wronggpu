@@ -44,6 +44,12 @@
 // @wg-kernel k_stage2_e1__h co=k_block.co entry=k_stage2_e1 block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639
 // @wg-kernel k_stage2_e0__h co=k_block.co entry=k_stage2_e0 block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639
 // @wg-kernel k_stage2_d0_hp__h co=k_block.co entry=k_stage2_d0_hp block=128 wave=32 args=s184:p19.b32,p,p,p defines=KB_HIDDEN_ARG=1,KB_COMPACT_HEAD_ARG=1,KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639
+// The __q forms (k_approx with the runtime option k_f8, on top of k_h16; never Exact): the __h form plus HIP's FP8 classes
+// (hlsl/k_block.hlsli KB_F8 = 3: token mixing and MLP products on the FP8 matrix instruction, network=fused8 of
+// k_block8.h); one more struct argument, KF8Params (s104:p8.b40: 8 pointers, 10 floats; clean/k/runtime/runtime_k.cpp).
+// @wg-kernel k_stage2_e1__q co=k_block.co entry=k_stage2_e1 block=128 wave=32 args=s184:p19.b32,p,s104:p8.b40 defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=3
+// @wg-kernel k_stage2_e0__q co=k_block.co entry=k_stage2_e0 block=128 wave=32 args=s184:p19.b32,p,s104:p8.b40 defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=3
+// @wg-kernel k_stage2_d0_hp__q co=k_block.co entry=k_stage2_d0_hp block=128 wave=32 args=s184:p19.b32,p,p,p,s104:p8.b40 defines=KB_HIDDEN_ARG=1,KB_COMPACT_HEAD_ARG=1,KB_BIAS32=1,KB_BASE_FORM=1,KB_F16=639,KB_F8=3
 #define KB_LD_A16 1   // 16-byte aligned loads (hlsl/k_common.hlsli)
 #include "wg_platform.hlsli"
 #include "k_blkparams.hlsli"
@@ -58,6 +64,10 @@ WG_ARGS_BEGIN
 #endif
 #if KB_COMPACT_HEAD_ARG
     uint P_compact_head;
+#endif
+#if KB_F8
+    uint Q_wqkv, Q_mix, Q_wo, Q_w1, Q_w2, Q_bo, Q_b1, Q_b2;   // KF8Params: FP8 weights, FP32 biases (arena offsets)
+    float Q_pv, Q_sz, Q_sy, Q_L, Q_Hs, Q_A2, Q_B2, Q_c0, Q_sx, Q_pad;
 #endif
 WG_ARGS_END
 #include "k_block.hlsli"

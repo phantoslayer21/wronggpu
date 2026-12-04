@@ -182,3 +182,57 @@ class TestFastCreate(unittest.TestCase):
                 self.assertIn(port + " has another argument signature", got["error"])
                 self.assertEqual(got["launched"], {})
         self.assertNotIn("argument signature", create(FAST, badsig=["k_stage2_e1__h"])["error"])
+
+    def test_k_f8_prepares_the_fp8_stage_kernels(self):
+        q = ["k_stage2_e1__q", "k_stage2_e0__q", "k_stage2_d0_hp__q"]
+        got = create(FAST + ";k_h16=e1,e0,d0;k_f8=e1,e0,d0", frame=True)
+        for k in q:
+            self.assertIn(k, got["prepared"])
+        note = got["notes"].split(" | ")[-1]
+        self.assertTrue(note.startswith("model K: k_approx=a1,a2, Fast options on: k_h16, k_f8; they change the output "
+                                        "beyond the close approximation (opt-in; "), note)
+        self.assertNotIn("close approximation k_approx", note)
+        self.assertIn("; k_h16=e1,e0,d0 (FP16-accumulating network stages", note)
+        self.assertIn("; k_f8=e1,e0,d0 (FP8 matrix products", note)
+        refused = create(FAST + ";k_h16=e1;k_f8=e1", ["k_stage2_e1__q"])
+        self.assertEqual(refused["created"], "0")
+        self.assertIn("CreateComputePipelineState(k_stage2_e1__q", refused["error"])
+        got = create(FAST + ";k_h16=e1;k_f8=e1,d0", frame=True)
+        self.assertEqual([k for k in got["prepared"] if k.endswith("__q")], ["k_stage2_e1__q"])
+        self.assertIn("; k_f8=e1 ", got["notes"])
+        self.assertIn("d0 stays without FP8 (its FP8 form needs its __h form: k_h16)", got["notes"])
+        for opt in (FAST + ";k_f8=e1", "k_h16=e1;k_f8=e1", FAST + ";k_h16=e1;k_f8=e1,x"):
+            with self.subTest(opt=opt):
+                self.assertEqual([k for k in create(opt)["prepared"] if k.endswith("__q")], [])
+        self.assertIn("model K: k_h16, k_f8 ignored (read only with k_approx)", create("k_h16=e1;k_f8=e1", frame=True)["notes"])
+        self.assertIn("model K: k_f8 runs on the native D3D12 device only", create("k_f8=e1", backend=2)["error"])
+        pre = ("k_stage2_e1__q", "k_stage2_e0__q", "k_stage2_d0_hp__q")
+        got = create(FAST + ";k_h16=e1,e0,d0;k_f8=e1,e0,d0", drop=pre, frame=True)
+        self.assertNotIn("has no port", got["error"])
+        self.assertEqual([k for k in got["prepared"] if k.endswith("__q")], [])
+        self.assertIn("; k_f8=none", got["notes"])
+        self.assertIn("e1 stays without FP8 (no k_stage2_e1__q in this build)", got["notes"])
+        self.assertEqual([k for k in got["prepared"] if k.endswith("__h")],
+                         [k for k in create(FAST + ";k_h16=e1,e0,d0")["prepared"] if k.endswith("__h")])
+        for stage, port in (("e1", "k_stage2_e1__q"), ("d0", "k_stage2_d0_hp__q"), ("e0", "k_stage2_e0__q")):
+            with self.subTest(port=port):
+                got = create(FAST + ";k_h16=%s;k_f8=%s" % (stage, stage), badsig=[port])
+                self.assertEqual(got["created"], "0")
+                self.assertIn(port + " has another argument signature", got["error"])
+
+    def test_k_f8_without_h16_runs_the_fast_kernels(self):
+        stages = {"e1": "k_stage2_e1", "e0": "k_stage2_e0", "d0": "k_stage2_d0_hp"}
+        pre = tuple(k + "__q" for k in stages.values())
+        for drop in ((), pre):
+            for stage, kernel in stages.items():
+                with self.subTest(stage=stage, older_shader_set=bool(drop)):
+                    got = create(FAST + ";k_f8=" + stage, drop=drop, frame=True)
+                    self.assertEqual(got["created"], "1", got["error"])
+                    self.assertEqual(got["frame"], "1", got["error"])
+                    self.assertIn(kernel, got["launched"])
+                    self.assertFalse([k for k in got["launched"] if k.endswith(("__h", "__q"))])
+                    self.assertFalse([k for k in got["prepared"] if k.endswith("__q")])
+                    self.assertIn("k_f8=none", got["kernels"].split())
+                    note = got["notes"].split(" | ")[-1]
+                    self.assertIn("; k_f8=none (FP8 matrix products", note)
+                    self.assertIn(stage + " stays without FP8 (its FP8 form needs its __h form: k_h16)", note)

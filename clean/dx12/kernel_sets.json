@@ -497,6 +497,10 @@
    "k_block.co"
   ],
   [
+   "k_stage2_d0_hp__q",
+   "k_block.co"
+  ],
+  [
    "k_stage2_d1",
    "k_block.co"
   ],
@@ -513,11 +517,19 @@
    "k_block.co"
   ],
   [
+   "k_stage2_e0__q",
+   "k_block.co"
+  ],
+  [
    "k_stage2_e1",
    "k_block.co"
   ],
   [
    "k_stage2_e1__h",
+   "k_block.co"
+  ],
+  [
+   "k_stage2_e1__q",
    "k_block.co"
   ],
   [

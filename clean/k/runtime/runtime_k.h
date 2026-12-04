@@ -199,6 +199,15 @@ class KRuntime {
   // k_h16 extends approx_note_ after pipeline preparation with the effective list and any fallback reasons.
   bool h16_asked_ = false;
   std::string h16_left_;
+  // k_f8 (read with k_approx, so on the native D3D12 device only; default empty = off): a comma list of stages (e1, e0, d0) whose
+  // stage kernel runs its __q form, the __h form plus HIP's FP8 products (network=fused8 classes, k_block.hlsl KB_F8; the
+  // KF8Params of fp8_stage as its last argument). Effective after h16_resolve: only stages that also run __h and whose
+  // __q port the build has, then (create, model load) only stages fp8_stage accepts.
+  std::string f8d_;
+  bool f8d_on(const char* stage) const;
+  // k_f8 extends approx_note_ with the effective list and reasons a requested stage runs without FP8.
+  bool f8_asked_ = false;
+  std::string f8_left_;
   std::string approx_note_;  // the approximation and effective precision options for the create log
   // " k_approx=a1[,a2]" for the kernels line, or empty
   std::string approx_tag() const {
