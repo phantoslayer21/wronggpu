@@ -12,20 +12,18 @@ bit; the HIP kernel stays the reference. The ports are built only with `--model-
 | `hlsl/*.hlsli` | headers shared by the K ports (included with `clean/dx12/hlsl`) |
 | `k_port_check.py` | the byte-for-byte check of a family of ports against HIP, below |
 
-The two-window stages `k_stage2_e1`, `k_stage2_e0` and `k_stage2_d0_hp` also have `__h` forms: the same
-sources built with `KB_F16` (`hlsl/k_block.hlsli`), where the product classes of HIP's `network=fused16` accumulate in FP16
-(`wgk_mma16`, `v_wmma_f16_16x16x16_f16`; the merge keeps FP32). The native runtime launches them only with `k_approx` and
-the option `k_h16=<stages>` (for example `k_approx=a1,a2;k_h16=e1,e0,d0`; off by default, and `none` keeps it off;
-without `k_approx` it is ignored with a note, and other devices refuse it). They are not bit-exact and are in neither the
-port check nor the softmax self-check. Each `__h` kernel also has a `__q` form (`KB_F8`): HIP's `network=fused8` FP8 classes on top of it (token mixing and MLP
-products on `v_wmma_f32_16x16x16_fp8_fp8` with the FP8 weights, FP32 biases and power-of-two scales of the runtime's
-`fp8_stage`, passed as one more struct argument, `KF8Params`). The runtime launches them only with `k_approx` and
-`k_f8=<stages>`, for stages that also run their `__h` form (off by default, and `none` keeps it off). One difference from HIP: the residual sums
-x1 and x2 round twice (FP32, then FP16) where HIP's `v_fma_mix` rounds once.
-`kernels/k_mma16_probe.hlsl` (built only with `--only`) runs the FP16-accumulating
-product alone, so that the driver's result can be compared with a bit-exact model of the instruction (the rdna4-study's
-`src/study/arith_model.h`, `model_acc16`): it rounds the sum to FP16 after each of the instruction's four steps of four
-products, not once per instruction. Its `k_mma8_probe` does the same for the FP8 product (`model_f32`, FP8 x FP8).
+On native D3D12 with `k_approx`, `k_h16=<stages>` turns on FP16 accumulation for the listed stages (of
+`e1,e0,d0,d1,e2,d2,e3,d3`). It is off by default, and `none` or an empty value keeps it off.
+Without `k_approx` the option is ignored with a note, and other devices refuse it.
+The `__h` kernels accumulate the matrix product classes of HIP's `network=fused16` in FP16. The merge keeps FP32.
+The softmax stages keep the driver-selected softmax weights form, and `e3` and `d3` keep two wave groups.
+
+`k_f8=<stages>` selects the `__q` forms for stages also selected by `k_h16`. It is off by default too. In `e1,e0,d0`,
+FP8 covers token mixing and the MLP. In `d1,e2,d2,e3,d3`, FP8 covers the MLP only. The FP8 kernels use the runtime's
+`KF8Params` for weights, FP32 biases, and scales. Their FP8 residuals round in FP32 before conversion to FP16.
+The runtime requires both softmax forms of each selected precision and falls back for that stage if a form is absent.
+The create note gives the effective stage lists. The port checks and the create-time softmax self-check use the
+original kernels.
 
 A HIP kernel that takes a struct with pointers inside by value declares that argument as `s<N>:<fields>`
 (`clean/runtime/struct_args.h`): the hybrid and the native device turn each pointer into an arena offset and pass the

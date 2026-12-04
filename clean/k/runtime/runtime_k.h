@@ -188,9 +188,9 @@ class KRuntime {
   // ("a1": the tiled input stage on the transcendental unit, kernels kx/k_in_tiled*__a1)
   bool approx_a1_ = false;
   bool approx_a2_ = false;  // "a2": the output stage (k_out_color, k_out_pixel_c) with KO_APPROX, kernels *__a2
-  // k_h16 (read with k_approx, so on the native D3D12 device only; default empty = off): a comma list of stages (e1, e0, d0) whose
-  // stage kernel runs its __h form, the FP16-accumulating product classes of HIP's network=fused16 (k_block.hlsl KB_F16;
-  // not bit-exact, not in the softmax self-check)
+  // k_h16 (read with k_approx, so on the native D3D12 device only; off by default, empty or none keeps it off): a comma list of
+  // stages whose kernel runs its __h form, the FP16-accumulating product classes of HIP's network=fused16 (k_block.hlsl
+  // KB_F16; not bit-exact, not in the softmax self-check)
   // (after h16_resolve, backend 3: the effective list, only stages whose __h port the build has; d0 only with the compact
   // head).
   std::string h16_;
@@ -199,10 +199,10 @@ class KRuntime {
   // k_h16 extends approx_note_ after pipeline preparation with the effective list and any fallback reasons.
   bool h16_asked_ = false;
   std::string h16_left_;
-  // k_f8 (read with k_approx, so on the native D3D12 device only; default empty = off): a comma list of stages (e1, e0, d0) whose
-  // stage kernel runs its __q form, the __h form plus HIP's FP8 products (network=fused8 classes, k_block.hlsl KB_F8; the
-  // KF8Params of fp8_stage as its last argument). Effective after h16_resolve: only stages that also run __h and whose
-  // __q port the build has, then (create, model load) only stages fp8_stage accepts.
+  // k_f8 (read with k_approx, so on the native D3D12 device only; off by default, empty or none keeps it off): a comma list of
+  // stages whose stage kernel runs its __q form, the __h form plus HIP's FP8 products (network=fused8 classes,
+  // k_block.hlsl KB_F8; the KF8Params of fp8_stage as its last argument). Effective after h16_resolve: only stages that
+  // also run __h and whose __q port the build has, then (create, model load) only stages fp8_stage accepts.
   std::string f8d_;
   bool f8d_on(const char* stage) const;
   // k_f8 extends approx_note_ with the effective list and reasons a requested stage runs without FP8.

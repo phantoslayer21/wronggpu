@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(ROOT, "clean", "dx12"))
 import build_dx12 as B  # noqa: E402
 
 KBLOCK = os.path.join(ROOT, "clean", "k", "dx12", "kernels", "k_block.hlsl")
+KWIDE = os.path.join(ROOT, "clean", "k", "dx12", "kernels", "k_block_wide.hlsl")
 RUNTIME = os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.cpp")
 
 
@@ -75,8 +76,7 @@ class TestKH16Kernels(unittest.TestCase):
             self.assertEqual(rest, base["defines"], n + ": defines other than KB_F16 differ from the exact twin")
 
     def test_fp8_twins(self):
-        """Each __q kernel is its __h form plus KB_F8 = 3 (KBF8_ATT | KBF8_MLP, HIP's KF8_ALL) and one more struct argument,
-        KF8Params (s104:p8.b40: 8 pointers, 10 floats, runtime_k.h); every __h kernel has its __q form."""
+        """The narrow FP8 kernels use KB_F8=3 for fixed mixing and KB_F8=2 for softmax stages."""
         decls = {d["name"]: d for d in B.kernel_decls(KBLOCK)}
         q = sorted(n for n in decls if n.endswith("__q"))
         self.assertEqual(q, sorted(n[:-3] + "__q" for n in decls if n.endswith("__h")))
@@ -85,7 +85,7 @@ class TestKH16Kernels(unittest.TestCase):
             for key in ("entry", "co", "block", "wave"):
                 self.assertEqual(d[key], h[key], "%s: %s differs from %s" % (n, key, h["name"]))
             self.assertEqual(d["args"], h["args"] + ",s104:p8.b40", n)
-            self.assertEqual(d["defines"].get("KB_F8"), "3", n)
+            self.assertEqual(d["defines"].get("KB_F8"), "3" if re.match(r"k_stage2_(e0|e1|d0)", n) else "2", n)
             self.assertEqual({k: v for k, v in d["defines"].items() if k != "KB_F8"}, h["defines"], n)
         with open(KBLOCK_HLSLI, encoding="utf-8") as f:
             src = f.read()
@@ -93,12 +93,14 @@ class TestKH16Kernels(unittest.TestCase):
         self.assertIn("#define KBF8_MLP 2", src)
 
     def test_fp8_conversion_saturates_and_normalization_keeps_small_inputs(self):
-        # Compile the shader's conversion, clamp and norm helpers on the CPU, with wg_e4m3_hw standing in
+        # Compile the shader's conversion, clamp, norm and activation helpers on the CPU, with wg_e4m3_hw standing in
         # for the AGS hardware instruction.
         dx12 = Path(ROOT) / "clean" / "dx12" / "hlsl"
         math = (dx12 / "wg_math.hlsli").read_text(encoding="utf-8")
         block = Path(KBLOCK_HLSLI).read_text(encoding="utf-8")
+        wide = Path(KWIDE).read_text(encoding="utf-8")
         self.assertNotIn("wg_pack_q8_ags", block)
+        self.assertNotIn("wg_pack_q8_ags", wide)
         kb8_norm_src = re.search(r"v8f kb8_norm\(.*?\n}", block, re.S)[0]
         self.assertNotIn("wg_f2h", kb8_norm_src)
         source = Path(T.build_dir()) / "k_fp8_cvt.cpp"
@@ -122,6 +124,7 @@ struct uint2 { uint x, y; };
 struct uint4 { uint v[4]; };
 float wgk_elf(uint4 v, uint i) { return wgrt::f16_to_f32(uint16_t(v.v[i / 2] >> (16 * (i % 2)))); }
 using std::abs;
+static float Q_L = 4.0f, Q_Hs = 440.0f, Q_A2 = 0.412109375f, Q_B2 = 0.0810546875f, Q_c0 = 0.5f;
 ''' + re.search(r"uint wg_e4m3_hw\(.*?\n}", math, re.S)[0] + r'''
 uint2 wg_pack_q8_nc_ags(v8f d) {
     uint2 p = {};
@@ -133,7 +136,9 @@ uint2 wg_pack_q8_nc_ags(v8f d) {
             + re.search(r"float kb8_sat448\(.*?\n}", block, re.S)[0]
             + re.search(r"uint2 kb8_cvt_sat\(.*?\n}", block, re.S)[0].replace("[unroll] ", "")
             + re.search(r"uint2 kb8_cvt\(.*?}", block)[0]
-            + r'''
+            + re.search(r"float kw_fp8_sat448\(.*?\n}", wide, re.S)[0]
+            + re.search(r"uint2 kw_fp8_cvt_sat\(.*?\n}", wide, re.S)[0].replace("[unroll] ", "")
+            + re.search(r"uint2 kw_fp8_activation\(.*?\n}", wide, re.S)[0].replace("[unroll] ", "") + r'''
 void dump(uint2 p) {
     for (uint i = 0; i < 8; ++i)
         std::printf("%02x ", ((i < 4 ? p.x : p.y) >> (8 * (i % 4))) & 255u);
@@ -144,15 +149,27 @@ int main() {
     const v8f sp = {NAN, -NAN, -INFINITY, snan, 1.0f, -1.0f, 0.0f, -0.0f};
     dump(kb8_cvt_sat(hi));
     dump(kb8_cvt_sat(sp));
+    dump(kw_fp8_cvt_sat(hi));
+    dump(kw_fp8_cvt_sat(sp));
     const uint4 x = {{0x0cb8u, 0x8cb8u, 0, 0}}, g = {{0x50005000u, 0x50005000u, 0, 0}};
     dump(kb8_cvt(kb8_norm(x, g, 4096.0f)));
+    const int k1 = 3, m = 1 - k1;
+    Q_L = std::ldexp(1.0f, k1 + 1);
+    Q_Hs = std::ldexp(440.0f, -m);
+    Q_A2 = std::ldexp(0.412109375f, m - k1);
+    Q_B2 = std::ldexp(0.0810546875f, m - 2 * k1);
+    Q_c0 = std::ldexp(1.0f, m - 1);
+    dump(kw_fp8_activation({-1e30f, -Q_L, -1.0f, 0.0f, Q_Hs, 1e30f, INFINITY, NAN}));
 }
 ''', encoding="utf-8")
         T.compiler()[1]([str(source)], str(exe), [T.RUNTIME])
         got = subprocess.check_output([str(exe)], text=True).split()
         want_sat = ["7e"] * 6 + ["fe", "7e", "ff", "ff", "fe", "ff", "38", "b8", "00", "80"]
+        want_act = ["80", "80", "9e", "00", "7e", "7e", "7e", "00"]
         self.assertEqual(got[:16], want_sat)
-        self.assertEqual(got[16:24], ["61", "00", "e1", "00", "00", "00", "00", "00"])
+        self.assertEqual(got[16:32], want_sat)
+        self.assertEqual(got[32:40], ["61", "00", "e1", "00", "00", "00", "00", "00"])
+        self.assertEqual(got[40:48], want_act)
 
     def test_fp8_stage_quantized_bounds_prevent_e4m3_overflow(self):
         # Compile fp8_stage from runtime_k.cpp on synthetic fixed-mixing stage blobs where unquantized bounds
@@ -269,23 +286,39 @@ int main() {
         floats = re.findall(r"float\s+([\w, ]+);", body)
         hp = [x.strip() for g in ptrs for x in g.split(",")]
         hf = [x.strip() for g in floats for x in g.split(",")]
-        with open(KBLOCK, encoding="utf-8") as f:
-            k = f.read()
-        m = re.search(r"#if KB_F8\n\s*uint (Q_[\w, ]+);.*?\n\s*float (Q_[\w, ]+);", k, re.S)
-        self.assertIsNotNone(m)
-        kp = [x.strip()[2:] for x in m.group(1).split(",")]
-        kf = [x.strip()[2:] for x in m.group(2).split(",")]
-        self.assertEqual((kp, kf), (hp, hf))
-        self.assertEqual((len(kp), len(kf)), (8, 10))
+        for path, flag in ((KBLOCK, "KB_F8"), (KWIDE, "KW_F8")):
+            k = Path(path).read_text(encoding="utf-8")
+            m = re.search(r"#if " + flag + r"\n\s*uint (Q_[\w, ]+);.*?\n\s*float (Q_[\w, ]+);", k, re.S)
+            self.assertIsNotNone(m, path)
+            kp = [x.strip()[2:] for x in m.group(1).split(",")]
+            kf = [x.strip()[2:] for x in m.group(2).split(",")]
+            self.assertEqual((kp, kf), (hp, hf), path)
+            self.assertEqual((len(kp), len(kf)), (8, 10), path)
+
+    def test_wide_twins_keep_two_wave_groups(self):
+        decls = {d["name"]: d for d in B.kernel_decls(KWIDE)}
+        for stage in ("e3", "d3"):
+            for form in ("", "__rodd"):
+                name = "k_stagew2_" + stage + form
+                with self.subTest(kernel=name):
+                    base, h, q = (decls[name + suffix] for suffix in ("", "__h", "__q"))
+                    for twin in (h, q):
+                        for field in ("entry", "co", "block", "wave"):
+                            self.assertEqual(twin[field], base[field])
+                        self.assertEqual(twin["defines"]["KW_NG"], "2")
+                    self.assertEqual(h["args"], base["args"])
+                    self.assertEqual(q["args"], h["args"] + ",s104:p8.b40")
+                    self.assertEqual(h["defines"], dict(base["defines"], KW_F16="1"))
+                    self.assertEqual(q["defines"], dict(h["defines"], KW_F8="1"))
 
     def test_runtime_stage_list(self):
         with open(RUNTIME, encoding="utf-8") as f:
             src = f.read()
-        m = re.search(r"kH16Stages\[\] = \{([^}]*)\}", src)
-        self.assertIsNotNone(m, "kH16Stages not found")
-        listed = set(re.findall(r'"(\w+)"', m.group(1)))
-        have = {re.sub(r"^k_stage2?_", "", n[:-3]).split("_")[0] for n in
-                (d["name"] for d in B.kernel_decls(KBLOCK)) if n.endswith("__h")}
+        m = re.search(r"kFastStages\[\] = \{(.*?)\n\};", src, re.S)
+        self.assertIsNotNone(m, "kFastStages not found")
+        listed = set(re.findall(r'\{"(\w+)",', m.group(1)))
+        have = {re.sub(r"^k_stage(?:2|w2)?_", "", n[:-3]).split("_")[0] for n in
+                (d["name"] for path in (KBLOCK, KWIDE) for d in B.kernel_decls(path)) if n.endswith("__h")}
         self.assertEqual(listed, have)
 
 
