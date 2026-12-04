@@ -150,7 +150,7 @@ void wgk_store_hidden(uint base, uint off_h, float h[4])
     } else {
         [unroll] for (int k3 = 0; k3 < 4; ++k3) pr[k3] = pe[k3];
     }
-    wg_st64(base, off_h * 2u, uint2(wg_f2h(pr[0]) | (wg_f2h(pr[1]) << 16), wg_f2h(pr[2]) | (wg_f2h(pr[3]) << 16)));
+    wg_mem.Store2((base + off_h * 2u) & (KB_LD_A16 ? ~7u : ~0u), uint2(wg_f2h(pr[0]) | (wg_f2h(pr[1]) << 16), wg_f2h(pr[2]) | (wg_f2h(pr[3]) << 16)));
 }
 
 #ifndef KB_BIAS32
@@ -751,8 +751,8 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #endif
                 if (real[g]) {
                     const uint d = ((uint)(2 * gy[g]) * (uint)(2 * P_w) + (uint)(2 * gx[g] + hh)) * 4u;
-                    wg_st64(phead, d * 2u, uint2(a0 | (a1 << 16), rcv & 0xffffu));
-                    wg_st64(phead, (d + (uint)(2 * P_w) * 4u) * 2u, uint2(c0 | (c1 << 16), rcv >> 16));
+                    wg_mem.Store2((phead + d * 2u) & (KB_LD_A16 ? ~7u : ~0u), uint2(a0 | (a1 << 16), rcv & 0xffffu));
+                    wg_mem.Store2((phead + (d + (uint)(2 * P_w) * 4u) * 2u) & (KB_LD_A16 ? ~7u : ~0u), uint2(c0 | (c1 << 16), rcv >> 16));
                 }
             }
         }

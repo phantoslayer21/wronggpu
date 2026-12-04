@@ -308,12 +308,12 @@ float4 kio_texel(int x, int y)
     // input stage keeps: it reads RGB only.)
     return native_direct_color_tex.Load(int3((int)nd_rx + x, (int)nd_ry + y, 0));
 #else
-    const uint i = ((uint)y * (uint)f_cpitch + (uint)x) * 4u;
+    const uint ti = (uint)y * (uint)f_cpitch + (uint)x;
     [branch] if ((f_flags & KIO_C16) != 0) {
-        const uint2 h = wg_ld64(f_color, i * 2u);
+        const uint2 h = wg_mem.Load2(((f_color >> 3) + ti) << 3);
         return float4(wg_h2f_lo(h.x), wg_h2f_hi(h.x), wg_h2f_lo(h.y), wg_h2f_hi(h.y));
     }
-    return wg_ld4f(f_color, i * 4u);
+    return asfloat(wg_mem.Load4(((f_color >> 4) + ti) << 4));
 #endif
 }
 
@@ -351,7 +351,7 @@ void ko_motion(int x, int y, out float mvx, out float mvy)
         mvy = wg_h2f(wg_ld16(f_motion, i * 2u + 2u));
         return;
     }
-    const float2 m = asfloat(wg_ld64(f_motion, t * 8u));
+    const float2 m = asfloat(wg_mem.Load2(((f_motion >> 3) + t) << 3));
     mvx = m.x;
     mvy = m.y;
 #endif

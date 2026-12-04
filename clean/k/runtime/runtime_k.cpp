@@ -445,6 +445,9 @@ const char* KRuntime::timing_info() {
 bool KRuntime::alloc(DevPtr* p, size_t bytes, bool zero) {
   bytes = std::max<size_t>(bytes, 256);
   if (!alloc_(p, bytes)) return fail("model K: device memory (" + std::to_string(bytes >> 20) + " MiB): " + dev_->err());
+  // the stage, input and output kernels mask their 16-byte loads and stores to the whole address (KB_LD_A16, KW_LD_A16,
+  // k_frame.hlsli kio_texel): a base that is not 16-byte aligned would read the wrong bytes without an error
+  if (*p & 15) return fail("model K: device memory at " + std::to_string(*p) + " is not 16-byte aligned");
   if (zero && !dev_->memset(*p, 0, bytes)) return dfail();
   return true;
 }
@@ -1297,6 +1300,8 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
   DevPtr cin = io && io->color ? io->color : color_, din = io && io->depth ? io->depth : depth_;
   DevPtr min_ = io && io->motion ? io->motion : motion_;
   if (native_direct_) cin = din = min_ = 0;
+  // the colour loads mask the address to 16 bytes (8 for KIO_C16): an interior pointer from the caller would read the wrong texels
+  if (cin & 15) return fail("model K: the colour input at " + std::to_string(cin) + " is not 16-byte aligned");
   // input_copy (io->raw_inputs): the interop's copies of the game's textures in pitched rows, read directly (KIO_C16:
   // RGBA16F colour, not divided by pi: K applies kappa; R32F depth; KIO_M16: FP16 motion of motion_channels channels
   // with m = ms r + mo applied on load, as input_convert would have written it)

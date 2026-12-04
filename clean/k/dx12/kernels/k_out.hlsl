@@ -83,7 +83,7 @@ WG_KERNEL(k_out_color)
     uint2 tap;
     uint tT;
     ko_color_tap(kio_texel(i, j), tap, tT);
-    wg_st64(p_ctap, (uint)id * 8u, tap);
+    wg_mem.Store2(((p_ctap >> 3) + (uint)id) << 3, tap);
     wg_st16(p_ctapT, (uint)id * 2u, tT);
 }
 
@@ -100,20 +100,24 @@ float4 ko_bilinear_hc(int w, int h, float cx, float cy)
     x0 = fx0 != fx0 ? 0 : x0;
     y0 = fy0 != fy0 ? 0 : y0;
     uint2 q00, q10, q01, q11;
-    // HIP KO_ADDR_FAST: all four corners inside (no clamp): one byte offset, the corners at +0 / +8 bytes on two rows
+    // texel-unit addressing (<< 3): p_Hc is 8-byte aligned, which the driver cannot see in a base + byte offset
+    const uint hcb = p_Hc >> 3;
+    // HIP KO_ADDR_FAST: all four corners inside (no clamp)
     [branch] if ((uint)x0 <= (uint)(w - 2) && (uint)y0 <= (uint)(h - 2)) {
-        const uint voff = ((uint)y0 * (uint)w + (uint)x0) * 8u, r1 = p_Hc + (uint)w * 8u;
-        q00 = wg_ld64(p_Hc, voff);
-        q10 = wg_ld64(p_Hc + 8u, voff);
-        q01 = wg_ld64(r1, voff);
-        q11 = wg_ld64(r1 + 8u, voff);
+        const uint t0 = hcb + (uint)y0 * (uint)w + (uint)x0;
+        const uint t1 = t0 + (uint)w;
+        q00 = wg_mem.Load2(t0 << 3);
+        q10 = wg_mem.Load2((t0 + 1u) << 3);
+        q01 = wg_mem.Load2(t1 << 3);
+        q11 = wg_mem.Load2((t1 + 1u) << 3);
     } else {
         const int xa = ko_clampi(x0, w), xb = ko_clampi(x0 + 1, w);
         const int ya = ko_clampi(y0, h), yb = ko_clampi(y0 + 1, h);
-        q00 = wg_ld64(p_Hc, ((uint)ya * (uint)w + (uint)xa) * 8u);
-        q10 = wg_ld64(p_Hc, ((uint)ya * (uint)w + (uint)xb) * 8u);
-        q01 = wg_ld64(p_Hc, ((uint)yb * (uint)w + (uint)xa) * 8u);
-        q11 = wg_ld64(p_Hc, ((uint)yb * (uint)w + (uint)xb) * 8u);
+        const uint ra = hcb + (uint)ya * (uint)w, rb = hcb + (uint)yb * (uint)w;
+        q00 = wg_mem.Load2((ra + (uint)xa) << 3);
+        q10 = wg_mem.Load2((ra + (uint)xb) << 3);
+        q01 = wg_mem.Load2((rb + (uint)xa) << 3);
+        q11 = wg_mem.Load2((rb + (uint)xb) << 3);
     }
     const float omfy = 1.0f - fy;
     const float4 v00 = float4(wg_h2f_lo(q00.x), wg_h2f_hi(q00.x), wg_h2f_lo(q00.y), wg_h2f_hi(q00.y));
@@ -200,7 +204,7 @@ WG_KERNEL(k_out_pixel_c)
     const int k = (u & 1) + 2 * (v & 1);
     const int bxn = ki_min(u >> 1, f_Bw - 1), byn = ki_min(v >> 1, f_Bh - 1);
 #if KO_COMPACT
-    const uint2 nvw = wg_ld64(p_N, (((uint)(2 * byn + (k >> 1)) * (2u * (uint)f_Bw) + (uint)(2 * bxn + (k & 1))) * 4u) * 2u);
+    const uint2 nvw = wg_mem.Load2(((p_N >> 3) + (uint)(2 * byn + (k >> 1)) * (2u * (uint)f_Bw) + (uint)(2 * bxn + (k & 1))) << 3);
     const half nv0 = kh_bits(nvw.x & 0xffffu), nv1 = kh_bits(nvw.x >> 16), nv9 = kh_bits(nvw.y & 0xffffu);
 #else
     const uint ncb = (((uint)byn * (uint)f_Bw + (uint)bxn) * 40u + 10u * (uint)k) * 2u;
@@ -224,14 +228,16 @@ WG_KERNEL(k_out_pixel_c)
         w[3] = kh_mul(fx, fy);
         const int bx = (int)(o_x + (float)flx), by = (int)(o_y + (float)fly);
         uint2 tq[4];
-        // HIP KO_ADDR_FAST: the 2 x 2 taps inside the render image (no clamp): one byte offset, +0 / +8 bytes on two rows
+        // texel-unit addressing (<< 3): p_ctap is 8-byte aligned, which the driver cannot see in a base + byte offset
+        const uint ctb = p_ctap >> 3;
+        // HIP KO_ADDR_FAST: the 2 x 2 taps inside the render image (no clamp)
         [branch] if (bx >= 0 && bx <= f_rw - 2 && by >= 0 && by <= f_rh - 2) {
-            const uint voff = ((uint)by * (uint)f_rw + (uint)bx) * 8u;
-            [unroll] for (int q = 0; q < 4; ++q) tq[q] = wg_ld64(p_ctap + (uint)(q >> 1) * (uint)f_rw * 8u + 8u * (uint)(q & 1), voff);
+            const uint t0 = ctb + (uint)by * (uint)f_rw + (uint)bx;
+            [unroll] for (int q = 0; q < 4; ++q) tq[q] = wg_mem.Load2((t0 + (uint)(q >> 1) * (uint)f_rw + (uint)(q & 1)) << 3);
         } else {
             [unroll] for (int q = 0; q < 4; ++q) {
                 const int tx = ko_clampi(bx + (q & 1), f_rw), ty = ko_clampi(by + (q >> 1), f_rh);
-                tq[q] = wg_ld64(p_ctap, ((uint)ty * (uint)f_rw + (uint)tx) * 8u);
+                tq[q] = wg_mem.Load2((ctb + (uint)ty * (uint)f_rw + (uint)tx) << 3);
             }
         }
         uint lo = 0u, hi = 0u;
@@ -567,8 +573,8 @@ WG_KERNEL(k_out_pixel_c)
     const float age = min(max(ko_div(m1, m1 + 1.0f), 0.01f), 1.0f);   // kf_sat of a value >= 0.01 (maxNum: never NaN)
     if (!active)
         return;
-    wg_st64(p_Hcout, ((uint)y * (uint)W16 + (uint)x) * 8u,
-            uint2(ko_f2h(Yp) | (ko_f2h(Coo * kk) << 16), ko_f2h(Cgo * kk) | (ko_f2h(age) << 16)));
+    wg_mem.Store2(((p_Hcout >> 3) + (uint)y * (uint)W16 + (uint)x) << 3,
+                  uint2(ko_f2h(Yp) | (ko_f2h(Coo * kk) << 16), ko_f2h(Cgo * kk) | (ko_f2h(age) << 16)));
 
     // 6.7 game output
     if (x < f_W && y < f_H) {
@@ -585,14 +591,14 @@ WG_KERNEL(k_out_pixel_c)
         ko_store_out(x, y, R, G, B, cbar3);
 #else
         if (p_omode == KIO_OUT_RGBA16F) {
-            wg_st64(p_out, ((uint)y * (uint)p_opitch + (uint)x) * 8u, uint2(ko_f2h(R) | (ko_f2h(G) << 16), ko_f2h(B) | (kh_u(cbar3) << 16)));
+            wg_mem.Store2(((p_out >> 3) + (uint)y * (uint)p_opitch + (uint)x) << 3, uint2(ko_f2h(R) | (ko_f2h(G) << 16), ko_f2h(B) | (kh_u(cbar3) << 16)));
         } else if (p_omode == KIO_OUT_RGB32F) {
             const uint o = ((uint)y * (uint)p_opitch + (uint)x) * 12u;
             wg_stf(p_out, o, R);
             wg_stf(p_out, o + 4u, G);
             wg_stf(p_out, o + 8u, B);
         } else {
-            wg_st128(p_out, ((uint)y * (uint)p_opitch + (uint)x) * 16u, asuint(float4(R, G, B, (float)cbar3)));
+            wg_mem.Store4(((p_out >> 4) + (uint)y * (uint)p_opitch + (uint)x) << 4, asuint(float4(R, G, B, (float)cbar3)));
         }
 #endif
     }
