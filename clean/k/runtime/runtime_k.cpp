@@ -636,6 +636,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // Newton step (kernels k_out_color*__a2, k_out_pixel_c*__a2; clean/k/dx12/hlsl/k_out.hlsli KO_APPROX). A comma list
   // selects several. The native D3D12 device only (HIP and the hybrid device refuse); taking one adds a note of create
   // (not bit-exact).
+  KFilterTableParams filter_params;
+  std::string kft;  // k_ft (read with k_approx): the tuned filter-table preset, empty for the standard table
   if (option_given(c, "k_approx")) {
     const std::string kapprox = option(c, "k_approx");
     if (kapprox.empty()) return fail("model K: k_approx is empty (a1, a2 or a1,a2)");
@@ -660,6 +662,18 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     approx_note_ = approx_a1_ ? std::string("; a1 applies to the tiled input stage, frames on the legacy input path "
                                             "run the standard input stage")
                               : std::string();
+    // k_ft (default off): the output stage's filter-shape table with a preset's widths, floors or level offset
+    kft = option(c, "k_ft");
+    if (kft == "none") kft.clear();
+    if (!kft.empty()) {
+      if (k_filter_table_preset(kft.c_str(), &filter_params)) {
+        ft_level_off_ = filter_params.level_offset;
+        approx_note_ += "; k_ft=" + kft + " (tuned filter table)";
+      } else {
+        approx_note_ += "; k_ft ignored (unknown preset " + one_line(kft) + ")";
+        kft.clear();
+      }
+    }
     // k_out (default off): the a5 form of the compact output kernel in place of the a2 form
     const std::string kout = option(c, "k_out");
     if (!kout.empty() && kout != "off") {
@@ -690,7 +704,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     // The options that go with k_approx are not read without it: the exact path runs as before, and a value that asks
     // for something is ignored with a note. Another device refuses it, as it refuses k_approx.
     std::string unused;
-    for (const char* key : {"k_out", "k_h16", "k_f8"}) {
+    for (const char* key : {"k_ft", "k_out", "k_h16", "k_f8"}) {
       const std::string v = option(c, key);
       if (v.empty() || v == "none" || v == "off") continue;
       if (c.backend != 3) return fail(std::string("model K: ") + key + " runs on the native D3D12 device only");
@@ -939,7 +953,11 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   }
   // the filter-shape table (spec 43 section 7) of every level, computed once; a frame reads its level's set
   std::vector<uint16_t> tab((size_t)8 * kFilterEntries * kFilterValues);
-  for (int l = 0; l < 8; ++l) k_filter_table(l, 1, tab.data() + (size_t)l * kFilterEntries * kFilterValues);
+  for (int l = 0; l < 8; ++l) {
+    uint16_t* level_table = tab.data() + (size_t)l * kFilterEntries * kFilterValues;
+    if (kft.empty()) k_filter_table(l, 1, level_table);
+    else k_filter_table_tuned(l, filter_params, level_table);
+  }
   if (!dev_->upload(tables_, tab.data(), tab.size() * 2)) return dfail();
   if (s_table) {
     if (!alloc(&s_breakpoints_, sizeof *s_table) ||
@@ -986,6 +1004,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   if (approx_a1_ || approx_a2_) {
     std::string fast = h16_.empty() ? "" : "k_h16";
     if (!f8d_.empty()) fast += ", k_f8";  // f8d_ only names stages that h16_ names too
+    // the "base" preset is the standard table
+    if (!kft.empty() && kft != "base") fast += fast.empty() ? "k_ft" : ", k_ft";
     approx_note_ = k_approx_lead(approx_a1_, approx_a2_, fast) + approx_note_;
   }
   if (!approx_note_.empty()) notes_ += (notes_.empty() ? "" : "\n") + approx_note_;
@@ -1787,7 +1807,7 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
   if (!mark(3)) return false;
   // interop option handover=staged: the output stage is next (FrameIo.out_signal)
   if (io && io->out_signal && !dev_->signal_fence(io->out_signal, io->out_signal_value)) return dfail();
-  const int level = k_filter_level(rw, rh, W_, H_);
+  const int level = std::clamp(k_filter_level(rw, rh, W_, H_) + ft_level_off_, 0, 7);
   KOutParams op = {};
   op.f = fin;
   op.N = net_["OUT"];

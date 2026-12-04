@@ -52,6 +52,9 @@ class TestKOptionText(unittest.TestCase):
         self.assertIn('option(c, "k_f8")', m.group(1))
         self.assertEqual(src.count('option(c, "k_f8")'), 1)
         self.assertEqual(src.count("f8d_ = kf8;"), 1)
+        # k_ft (the tuned filter-shape table) is read in the k_approx branch only
+        self.assertIn('option(c, "k_ft")', m.group(1))
+        self.assertEqual(src.count('option(c, "k_ft")'), 1)
         with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.h"), encoding="utf-8") as f:
             hdr = f.read()
         self.assertIn("std::string h16_;", hdr)

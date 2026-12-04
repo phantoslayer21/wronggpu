@@ -203,6 +203,11 @@ Model K ships in the same `wronggpu_runtime.dll` as model M; nothing changes for
    every history, output, sample-coordinate and Gaussian-index conversion and keeping the `best-E` fallback. Omit
    `k_out` or set `k_out=off` for the `a2` output kernel. With `k_approx` but no `a2`, `k_out=a5` is ignored with a
    note; without `k_approx` it is ignored with a note, and other devices refuse it.
+   With `k_approx` on native D3D12, `k_ft=<preset>` selects a tuned filter-shape table (presets: `base`, `th0`,
+   `th15`, `wlo24`, `wlo30`, `wlo12`, `nsharp`, `nsoft`, `f2lo25`, `f2off`, `lm1`, `lm2`, `lp1`, `wlo24_lp1`,
+   `f2off_nsharp`, `f2lo25_wlo24`, `f2lo25_lm1`). It is off by default, and `k_ft=` or `k_ft=none` keeps it off. An
+   unknown name is ignored with a note; without `k_approx` the option is ignored with a note, and other devices refuse
+   it.
    Exposure (spec 42 draft 3 section 4): E_cur = the game's exposure texture or value, 1 if it passes none; the
    auto-exposure value (spec 07, run when the game asks for it at creation, HDR only) is E_aux and acts only through
    λ. `k_expo_rule=v051` (A/B only) restores the 0.5.1 rule (the measured value as E_cur and E_aux).
