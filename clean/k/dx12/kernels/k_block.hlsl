@@ -24,6 +24,9 @@
 // @wg-kernel k_stage_e2 co=k_block.co block=128 wave=32 args=s184:p19.b32
 // @wg-kernel k_stage2_e0 co=k_block.co block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1
 // @wg-kernel k_stage2_e1 co=k_block.co block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1
+// D3D12 only, selected by a runtime option, off by default (the same entry and arguments as the kernel it replaces):
+//   k_stage2_e0_mr       k_stage2_e0 with KB_MERGE_ROLL = 1, KB_MERGE_STEP = 1: the merge's K loop stays a loop of one input tile per iteration
+// @wg-kernel k_stage2_e0_mr co=k_block.co entry=k_stage2_e0 block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_MERGE_ROLL=1,KB_MERGE_STEP=1
 // @wg-kernel k_stage_d2 co=k_block.co block=128 wave=32 args=s184:p19.b32
 // @wg-kernel k_stage2_d1 co=k_block.co block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1
 // @wg-kernel k_stage_e0 co=k_block.co block=128 wave=32 args=s184:p19.b32 defines=KB_LDS_HALFS=6144

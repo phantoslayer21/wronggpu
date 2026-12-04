@@ -170,6 +170,28 @@ class TestSplitWideCreate(unittest.TestCase):
         self.assertNotIn("CreateComputePipelineState", got["error"])
         self.assertEqual(self.phases(got), [])
 
+    def test_e0_mr_option_prepares_the_kernel(self):
+        """k_e0_mr=on lists and prepares k_stage2_e0_mr (the launch redirect is pinned in test_k_e0_options_emu); the default and off do
+        not; a bad value refuses create; a rejected k_stage2_e0_mr is fatal (an explicit option, no fallback)."""
+        self.assertIn("k_stage2_e0_mr", create("k_e0_mr=on")["prepared"])
+        self.assertNotIn("k_stage2_e0_mr", create()["prepared"])
+        self.assertNotIn("k_stage2_e0_mr", create("k_e0_mr=off")["prepared"])
+        got = create("k_e0_mr=1")
+        self.assertEqual(got["created"], "0")
+        self.assertIn("k_e0_mr must be on or off", got["error"])
+        got = create("k_e0_mr=on", ["k_stage2_e0_mr"])
+        self.assertEqual(got["created"], "0")
+        self.assertIn("CreateComputePipelineState(k_stage2_e0_mr", got["error"])
+
+    def test_e0_mr_port_signature_is_checked(self):
+        """With k_e0_mr=on, create checks k_stage2_e0_mr's argument signature as it does k_stage2_e0's: a port with another
+        signature refuses create before anything is launched; without the option that port is not looked at."""
+        got = create("k_e0_mr=on", badsig=["k_stage2_e0_mr"])
+        self.assertEqual(got["created"], "0")
+        self.assertIn("k_stage2_e0_mr has another argument signature", got["error"])
+        self.assertEqual(got["launched"], {})
+        self.assertNotIn("argument signature", create("", badsig=["k_stage2_e0_mr"])["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
