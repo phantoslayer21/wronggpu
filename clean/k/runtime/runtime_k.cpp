@@ -526,7 +526,8 @@ std::string k_approx_lead(bool a1, bool a2, const std::string& fast) {
   if (fast.empty())
     return "model K: close approximation " + approx + " (opt-in faster approximation; the default is the standard path)";
   return "model K: " + approx + ", Fast options on: " + fast +
-         "; they change the output beyond the close approximation (opt-in; the default is the standard path)";
+         "; they change the output beyond the close approximation (k_approx is opt-in and turns on k_h16 by default; "
+         "the other Fast options are opt-in; the default without it is the standard path)";
 }
 
 }  // namespace
@@ -635,7 +636,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // "a2": the output stage's divisions on v_rcp_f32 with one quotient correction and two reciprocals without their
   // Newton step (kernels k_out_color*__a2, k_out_pixel_c*__a2; clean/k/dx12/hlsl/k_out.hlsli KO_APPROX). A comma list
   // selects several. The native D3D12 device only (HIP and the hybrid device refuse); taking one adds a note of create
-  // (not bit-exact).
+  // (not bit-exact). Any k_approx also turns on the k_h16 default below; k_f8 and k_ft are opt-in.
   KFilterTableParams filter_params;
   std::string kft;  // k_ft (read with k_approx): the tuned filter-table preset, empty for the standard table
   if (option_given(c, "k_approx")) {
@@ -686,13 +687,14 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
         approx_note_ += "; k_out=a5 (opt-in output approximation)";
       }
     }
-    // k_h16 (default off): the stages whose stage kernel runs its FP16-accumulating __h form
-    const std::string kh = option(c, "k_h16");
-    if (!kh.empty()) {
-      h16_asked_ = kh == "none" || k_h16_list_ok(kh);
-      if (!h16_asked_) approx_note_ += "; k_h16 ignored (none or a comma list of the stages e1, e0, d0, d1, e2, d2, e3, d3)";
-      else if (kh != "none") h16_ = kh;
-    }
+    // k_h16 (default all eight stages; empty or none disables it): the stages whose stage kernel runs its
+    // FP16-accumulating __h form
+    h16_default_ = !option_given(c, "k_h16");
+    const std::string kh = h16_default_ ? "e1,e0,d0,d1,e2,d2,e3,d3" : option(c, "k_h16");
+    h16_asked_ = kh.empty() || kh == "none" || k_h16_list_ok(kh);
+    if (h16_asked_ && kh != "none") h16_ = kh;
+    if (!h16_asked_)
+      approx_note_ += "; k_h16 ignored (none or a comma list of the stages e1, e0, d0, d1, e2, d2, e3, d3)";
     // k_f8 (default off; on top of k_h16): the stages whose stage kernel also runs the FP8 products (__q)
     const std::string kf8 = option(c, "k_f8");
     if (!kf8.empty()) {
@@ -968,8 +970,39 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // the native device prepares (loads, verifies and compiles) every kernel this context can select now: a missing or
   // corrupt shader fails create here, not at the first frame
   if (c.backend == 3) {
-    for (const std::string& k : d3d12_kernels())
-      if (!dev_->prepare(k)) return dfail();
+    std::vector<std::string> kernels_after_h16_drop;
+    for (const std::string& k : d3d12_kernels()) {
+      if (!kernels_after_h16_drop.empty() &&
+          std::find(kernels_after_h16_drop.begin(), kernels_after_h16_drop.end(), k) == kernels_after_h16_drop.end())
+        continue;
+      if (dev_->prepare(k)) continue;
+      // Default k_h16 (not given) is an optimisation: if a driver refuses one of its __h pipelines, drop that
+      // stage back to its standard kernel instead of failing create.
+      const FastStage* refused = nullptr;
+      if (h16_default_) {
+        for (const FastStage& s : kFastStages) {
+          const std::string base = s.kernel;
+          if (k == base + "__h" || (s.kind != FastStageKind::Fixed && k == base + "__rodd__h")) {
+            refused = &s;
+            break;
+          }
+        }
+      }
+      if (refused) {
+        if (h16_on(refused->name)) {
+          if (f8d_on(refused->name))
+            f8_left_ +=
+                std::string("; ") + refused->name + " stays without FP8 (its __h form was left, " + k + " refused)";
+          h16_drop(refused->name);
+          h16_left_ += std::string("; ") + refused->name + " runs the standard kernel (" + k + " refused)";
+          notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: ") + k + " refused (" + dev_->err() +
+                    "); stage " + refused->name + " runs the standard kernel";
+        }
+        if (!h16_on(refused->name)) kernels_after_h16_drop = d3d12_kernels();
+        continue;
+      }
+      return dfail();
+    }
     prepared_ = true;
     // Pipeline refusals can change which stages keep their __h or __q forms.
     if (h16_asked_)
@@ -1354,6 +1387,17 @@ void KRuntime::h16_resolve() {
 
 bool KRuntime::f8d_on(const char* stage) const {
   return stage_list_has(f8d_, stage);
+}
+
+void KRuntime::h16_drop(const char* stage) {
+  std::string kept, kept8;
+  for (const FastStage& s : kFastStages) {
+    if (std::strcmp(s.name, stage) == 0) continue;
+    if (h16_on(s.name)) kept += (kept.empty() ? "" : ",") + std::string(s.name);
+    if (f8d_on(s.name)) kept8 += (kept8.empty() ? "" : ",") + std::string(s.name);
+  }
+  h16_ = kept;
+  f8d_ = kept8;
 }
 
 bool KRuntime::h16_on(const char* stage) const {

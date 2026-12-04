@@ -196,7 +196,9 @@ Model K ships in the same `wronggpu_runtime.dll` as model M; nothing changes for
    path; `clean/k/dx12/README.md`): `a1` the tiled input stage's transcendental unit forms, fast-close where the stage
    supports it: a frame on the legacy input path (a render size above 0.68 x the output, a jitter outside [-0.5, 0.5],
    `input_tiled=0`) runs the exact input stage, and the first such frame of a context logs one line; `a2` the output
-   stage's division forms (needs the compact head).
+   stage's division forms (needs the compact head). Any `k_approx` also turns on `k_h16` for all eight network stages
+   by default (`none` or an empty value turns it off; `clean/k/dx12/README.md`); `k_f8` and `k_ft` are opt-in. These
+   are not close approximations and change the image.
    With `k_approx=a2` (native D3D12), `k_out=a5` also drops the opaque rounding barriers of the compact output
    kernel (allowing FMA contraction and reassociation, and dropping `-0` preservation in the clamps) and uses the
    native (round-toward-zero) FP16 cast only for the filter quotient (`kh_div`), while keeping round-to-nearest on

@@ -25,6 +25,7 @@ class TestKOptionText(unittest.TestCase):
         lead = m.group(0)   # the sentence every k_approx note starts with
         self.assertIn('" (opt-in faster approximation; the default is the standard path)"', lead)
         self.assertIn("they change the output beyond the close approximation", lead)
+        self.assertIn("k_approx is opt-in and turns on k_h16 by default", lead)
         self.assertNotIn("exact", lead)
         self.assertNotIn("default path is exact", src)
         m = re.search(r"approx_note_ = approx_a1_ \? std::string\((.*?);\n", src, re.S)
@@ -43,17 +44,20 @@ class TestKOptionText(unittest.TestCase):
             src = f.read()
         m = re.search(r'if \(option_given\(c, "k_approx"\)\) \{(.*?)\n  \} else \{', src, re.S)
         self.assertIsNotNone(m, "the k_approx branch not found")
-        self.assertIn('option(c, "k_h16")', m.group(1))
+        # k_h16 defaults with k_approx only and distinguishes an absent option from an explicit empty value
+        self.assertIn('h16_default_ = !option_given(c, "k_h16");', m.group(1))
+        self.assertIn('h16_default_ ? "e1,e0,d0,d1,e2,d2,e3,d3" : option(c, "k_h16")', m.group(1))
         self.assertIn('"; k_h16 ignored (none or a comma list of the stages ', m.group(1))
         self.assertEqual(src.count('option(c, "k_h16")'), 1)
         self.assertEqual(src.count("h16_ = kh;"), 1)
         self.assertEqual(re.findall(r'approx_note_ \+= std::string\("; (k_h16|k_f8)="\)', src), ["k_h16", "k_f8"])
-        # k_f8 (the FP8 __q stage kernels) likewise
-        self.assertIn('option(c, "k_f8")', m.group(1))
+        # k_f8 (the FP8 __q stage kernels) is opt-in
+        self.assertIn('const std::string kf8 = option(c, "k_f8");', m.group(1))
+        self.assertIn('"; k_f8 ignored (none or a comma list of the stages ', m.group(1))
         self.assertEqual(src.count('option(c, "k_f8")'), 1)
         self.assertEqual(src.count("f8d_ = kf8;"), 1)
-        # k_ft (the tuned filter-shape table) is read in the k_approx branch only
-        self.assertIn('option(c, "k_ft")', m.group(1))
+        # k_ft (the tuned filter-shape table) is opt-in
+        self.assertIn('kft = option(c, "k_ft");', m.group(1))
         self.assertEqual(src.count('option(c, "k_ft")'), 1)
         with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.h"), encoding="utf-8") as f:
             hdr = f.read()

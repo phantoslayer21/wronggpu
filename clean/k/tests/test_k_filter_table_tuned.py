@@ -52,18 +52,21 @@ class TestKFilterTableTuned(unittest.TestCase):
         # Empty k_ft= turns it off too
         self.assertNotIn("k_ft", self.run_frame(FC.FAST + ";k_ft=")["notes"])
 
-        # Named preset wlo24_lp1 shifts filter_level by +1 (clamped to 0..7) and records note
+        # wlo24_lp1, named, shifts filter_level by +1 (clamped to 0..7) and records a note
         tuned = self.run_frame(FC.FAST + ";k_ft=wlo24_lp1")
         self.assertIn("; k_ft=wlo24_lp1 (tuned filter table)", tuned["notes"])
         self.assertEqual(self.level(tuned), min(7, base_lvl + 1))
 
         # A tuned table is not a close approximation, so the first sentence names it; the "base" preset is the standard
         lead = "model K: k_approx=a1,a2, Fast options on: %s; they change the output beyond the close approximation"
-        self.assertIn(lead % "k_ft", tuned["notes"])
+        self.assertIn(lead % "k_h16, k_ft", tuned["notes"])
         self.assertNotIn("close approximation k_approx", tuned["notes"])
+        alone = self.run_frame(FC.FAST + ";k_h16=none;k_ft=wlo24_lp1")
+        self.assertIn(lead % "k_ft", alone["notes"])
         every = self.run_frame(FC.FAST + ";k_h16=e1;k_f8=e1;k_ft=wlo24_lp1")
         self.assertIn(lead % "k_h16, k_f8, k_ft", every["notes"])
-        for got in (base, self.run_frame(FC.FAST + ";k_ft=base")):
+        for table in ("none", "base"):
+            got = self.run_frame(FC.FAST + ";k_h16=none;k_ft=" + table)
             self.assertIn("model K: close approximation k_approx=a1,a2 (opt-in faster approximation; ", got["notes"])
 
         # An unknown preset is ignored with a note and the table stays the standard one

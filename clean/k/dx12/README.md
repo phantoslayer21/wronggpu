@@ -12,9 +12,10 @@ bit; the HIP kernel stays the reference. The ports are built only with `--model-
 | `hlsl/*.hlsli` | headers shared by the K ports (included with `clean/dx12/hlsl`) |
 | `k_port_check.py` | the byte-for-byte check of a family of ports against HIP, below |
 
-On native D3D12 with `k_approx`, `k_h16=<stages>` turns on FP16 accumulation for the listed stages (of
-`e1,e0,d0,d1,e2,d2,e3,d3`). It is off by default, and `none` or an empty value keeps it off.
-Without `k_approx` the option is ignored with a note, and other devices refuse it.
+On native D3D12, `k_approx` turns on `k_h16=e1,e0,d0,d1,e2,d2,e3,d3` by default. Use `k_h16=<stages>` to replace the
+list, or `none` / empty to disable. `k_f8=<stages>` and `k_ft=<preset>` are opt-in (`clean/k/README.md`). Without
+`k_approx` the options are ignored with a note, and other devices refuse them. A default `__h` pipeline that the driver
+refuses drops its stage back with a note; an explicitly listed one fails create.
 The `__h` kernels accumulate the matrix product classes of HIP's `network=fused16` in FP16. The merge keeps FP32.
 The softmax stages keep the driver-selected softmax weights form, and `e3` and `d3` keep two wave groups.
 
@@ -161,10 +162,11 @@ exact path, not byte for byte, and taking one adds a note of create.
   reciprocals drop their Newton step; every opaque barrier stays. It needs the compact head (`k_head=compact`, the
   default): the full head's `k_out_pixel` has no `a2` form.
 
-`k_approx=a1,a2` takes both. Create refuses, in one line, an empty value or list item, an unknown tag, `a1` without the
-exact input kernels, and `a2` with `k_fast=1` or `k_head=full`. It prepares the `__a1` / `__a2` forms (and checks their
-manifest digests) only when they are selected, and the D3D12 executor runs no warm-up of its own for model K, so an
-unusable approximate shader cannot affect a context that does not select it. `test_k_runtime_d3d12.py`
-(`test_k_approx_*`, `test_native_k_approx_frames`) checks the refusals, the notes, the per-frame kernel selection and
-loose closeness bounds on the synthetic model; `test_k_approx_executor.py` checks the executor with a changed
-approximate shader, selected and not.
+`k_approx=a1,a2` takes both. Any `k_approx` also turns on the `k_h16` default described above, which is not a close
+approximation (`none` or an empty value turns it off); `k_f8` and `k_ft` are opt-in and `k_out` stays off. Create
+refuses, in one line, an empty value or list item, an unknown tag, `a1` without the exact input kernels, and `a2` with
+`k_fast=1` or `k_head=full`. It prepares the `__a1` / `__a2` forms (and checks their manifest digests) only when they
+are selected, and the D3D12 executor runs no warm-up of its own for model K, so an unusable approximate shader cannot
+affect a context that does not select it. `test_k_runtime_d3d12.py` (`test_k_approx_*`, `test_native_k_approx_frames`)
+checks the refusals, the notes, the per-frame kernel selection and loose closeness bounds on the synthetic model;
+`test_k_approx_executor.py` checks the executor with a changed approximate shader, selected and not.

@@ -27,6 +27,8 @@ from clean.k.reference.network import random_network_params
 from clean.k.tests.test_k_runtime_gpu import gpu_build, write_k_model
 
 FRAMES = 6
+# a1 without the FP16-accumulating network stages that k_approx turns on by default (they change the output)
+A1_ONLY = "k_approx=a1;k_h16=none"
 CASES = [  # (label, render w, h, output w, h, extra options, extra environment)
     ("DLAA", 1280, 720, 1280, 720, "", {}),
     ("jitter outside the guard, Quality", 853, 480, 1280, 720, "", {"WG_TEST_JITTER_OUT": "1"}),
@@ -35,9 +37,9 @@ CASES = [  # (label, render w, h, output w, h, extra options, extra environment)
     # k_approx=a1 on the direct context only (WG_TEST_DX12_OPTIONS: the HIP reference refuses k_approx): a legacy frame
     # runs the EXACT input stage (a1 applies to the tiled input stage only) and a1 changes nothing else, so every output
     # byte still equals the exact reference
-    ("k_approx=a1, DLAA", 1280, 720, 1280, 720, "", {"WG_TEST_DX12_OPTIONS": "k_approx=a1"}),
+    ("k_approx=a1, DLAA", 1280, 720, 1280, 720, "", {"WG_TEST_DX12_OPTIONS": A1_ONLY}),
     ("k_approx=a1, jitter outside the guard", 853, 480, 1280, 720, "", {"WG_TEST_JITTER_OUT": "1",
-                                                                       "WG_TEST_DX12_OPTIONS": "k_approx=a1"}),
+                                                                       "WG_TEST_DX12_OPTIONS": A1_ONLY}),
 ]
 ROW = re.compile(r"frame (\d+): (\d+) of (\d+) bytes differ")
 

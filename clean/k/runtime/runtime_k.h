@@ -191,16 +191,18 @@ class KRuntime {
   int ft_level_off_ = 0;     // k_ft (read with k_approx): level offset added to k_filter_level (clamped to 0..7)
   std::string out_variant_;  // k_out (read with k_approx): empty or a5
   std::string approx_out_pixel_suffix() const;
-  // k_h16 (read with k_approx, so on the native D3D12 device only; off by default, empty or none keeps it off): a comma list of
-  // stages whose kernel runs its __h form, the FP16-accumulating product classes of HIP's network=fused16 (k_block.hlsl
-  // KB_F16; not bit-exact, not in the softmax self-check)
+  // k_h16 (read with k_approx, so on the native D3D12 device only; with k_approx the default is all eight stages,
+  // empty or none disables it): a comma list of stages whose kernel runs its __h form, the FP16-accumulating product
+  // classes of HIP's network=fused16 (k_block.hlsl KB_F16; not bit-exact, not in the softmax self-check)
   // (after h16_resolve, backend 3: the effective list, only stages whose __h port the build has; d0 only with the compact
   // head).
   std::string h16_;
   bool h16_on(const char* stage) const;
   void h16_resolve();
+  void h16_drop(const char* stage);
   // k_h16 extends approx_note_ after pipeline preparation with the effective list and any fallback reasons.
   bool h16_asked_ = false;
+  bool h16_default_ = false;  // k_h16 not given: refused default __h pipelines fall back to the standard kernels
   std::string h16_left_;
   // k_f8 (read with k_approx, so on the native D3D12 device only; off by default, empty or none keeps it off): a comma list of
   // stages whose stage kernel runs its __q form, the __h form plus HIP's FP8 products (network=fused8 classes,
