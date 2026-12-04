@@ -660,6 +660,18 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     approx_note_ = approx_a1_ ? std::string("; a1 applies to the tiled input stage, frames on the legacy input path "
                                             "run the standard input stage")
                               : std::string();
+    // k_out (default off): the a5 form of the compact output kernel in place of the a2 form
+    const std::string kout = option(c, "k_out");
+    if (!kout.empty() && kout != "off") {
+      if (kout != "a5") {
+        approx_note_ += "; k_out ignored (off or a5)";
+      } else if (!approx_a2_) {
+        approx_note_ += "; k_out ignored (requires the a2 compact output path)";
+      } else {
+        out_variant_ = kout;
+        approx_note_ += "; k_out=a5 (opt-in output approximation)";
+      }
+    }
     // k_h16 (default off): the stages whose stage kernel runs its FP16-accumulating __h form
     const std::string kh = option(c, "k_h16");
     if (!kh.empty()) {
@@ -678,7 +690,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     // The options that go with k_approx are not read without it: the exact path runs as before, and a value that asks
     // for something is ignored with a note. Another device refuses it, as it refuses k_approx.
     std::string unused;
-    for (const char* key : {"k_h16", "k_f8"}) {
+    for (const char* key : {"k_out", "k_h16", "k_f8"}) {
       const std::string v = option(c, key);
       if (v.empty() || v == "none" || v == "off") continue;
       if (c.backend != 3) return fail(std::string("model K: ") + key + " runs on the native D3D12 device only");
@@ -1686,8 +1698,10 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
     }
     if (native_direct_ && io_kernel) kname_buf += "_direct";
     if (approx_a1_ && kname_buf.rfind("kx/k_in_tiled", 0) == 0) kname_buf += "__a1";
-    if (approx_a2_ && (kname_buf.rfind("k_out_color", 0) == 0 || kname_buf.rfind("k_out_pixel_c", 0) == 0))
-      kname_buf += "__a2";
+    if (approx_a2_) {
+      if (kname_buf.rfind("k_out_color", 0) == 0) kname_buf += "__a2";
+      else if (kname_buf.rfind("k_out_pixel_c", 0) == 0) kname_buf += approx_out_pixel_suffix();
+    }
     return kname_buf.c_str();
   };
   // backend 1 (the host emulator) has no tiled input kernels; HIP (0) and the D3D12 devices (2 hybrid, 3 native) do
@@ -1860,6 +1874,10 @@ bool KRuntime::options_ok_direct() {
   return true;
 }
 
+std::string KRuntime::approx_out_pixel_suffix() const {
+  return out_variant_.empty() ? "__a2" : "__" + out_variant_;
+}
+
 std::vector<std::string> KRuntime::d3d12_kernels() const {
   const std::string d = native_direct_ ? "_direct" : "";
   std::vector<std::string> v;
@@ -1875,7 +1893,7 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
   }
   if (approx_a2_) {  // k_approx=a2 (opt-in)
     v.push_back("k_out_color" + d + "__a2");
-    if (compact_head_) v.push_back("k_out_pixel_c" + d + "__a2");
+    if (compact_head_) v.push_back("k_out_pixel_c" + d + approx_out_pixel_suffix());
   }
   // the legacy input kernels: a render size above 0.68 x the output (up to 1.0, native AA / DLAA), a jitter outside
   // [-0.5, 0.5], or input_tiled=0 (k_in_reset reads buffers only: no direct form)

@@ -111,6 +111,52 @@ class TestFastCreate(unittest.TestCase):
                     self.assertNotIn(option + "=", got["notes"] + " " + got["kernels"])
                 self.assertEqual([w for w in got["kernels"].split() if w.startswith("filter_level=")], level)
 
+    def test_k_out_selects_a_fast_pixel_pipeline(self):
+        taken = "k_out=a5 (opt-in output approximation)"
+        cases = (
+            (FAST + ";k_out=a5", "a5", taken),
+            ("k_approx=a2;k_out=a5", "a5", taken),
+            (FAST, "a2", None),
+            (FAST + ";k_out=off", "a2", None),
+            (FAST + ";k_out=a2", "a2", "k_out ignored (off or a5)"),
+            (FAST + ";k_out=a3", "a2", "k_out ignored (off or a5)"),
+            (FAST + ";k_out=a4", "a2", "k_out ignored (off or a5)"),
+            ("k_approx=a1;k_out=a5", None, "k_out ignored (requires the a2 compact output path)"),
+            ("k_approx=a1;k_head=full;k_out=a5", None, "k_out ignored (requires the a2 compact output path)"),
+            ("k_out=a5", None, "k_out ignored (read only with k_approx)"),
+        )
+        for direct in (False, True):
+            for opts, suffix, note in cases:
+                with self.subTest(direct=direct, opts=opts):
+                    got = create(opts + ";k_smx_test=rodd_unchecked", frame=True, direct=direct)
+                    self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
+                    kernel = "k_out_pixel" + ("" if "k_head=full" in opts else "_c")
+                    if direct:
+                        kernel += "_direct"
+                    if suffix:
+                        kernel += "__" + suffix
+                    self.assertIn(kernel, got["prepared"])
+                    self.assertEqual({k: n for k, n in got["launched"].items() if k.startswith("k_out_pixel")},
+                                     {kernel: 1})
+                    if note:
+                        self.assertIn(note, got["notes"])
+                    else:
+                        self.assertNotIn("k_out", got["notes"])
+
+    def test_k_out_is_refused_off_the_native_device(self):
+        got = create("k_out=a5", backend=2)
+        self.assertEqual(got["created"], "0", got)
+        self.assertIn("model K: k_out runs on the native D3D12 device only", got["error"])
+
+    def test_k_out_pipeline_is_required_only_when_selected(self):
+        victim = "k_out_pixel_c__a5"
+        stock = create(FAST, fails=[victim], drop=[victim], frame=True)
+        self.assertEqual(stock["created"], "1", stock)
+        for got in (create(FAST + ";k_out=a5", drop=[victim], frame=True),
+                    create(FAST + ";k_out=a5", fails=[victim], frame=True)):
+            self.assertEqual(got["created"], "0", got)
+            self.assertIn(victim, got["error"])
+
     FAST_SOFTMAX_STAGES = {"d1": "k_stage2_d1", "e2": "k_stage_e2", "d2": "k_stage_d2",
                            "e3": "k_stagew2_e3", "d3": "k_stagew2_d3"}
 
