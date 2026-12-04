@@ -517,6 +517,17 @@ float ko_cubic_unit(float Am1, float A0, float A1, float A2, KoAxis a)
     r = mad(lam * (a.c2 - a.betap), A1, r);
     return mad(lam * a.c3, A2, r);
 }
+// ko_cubic for the column cubic of unit windows: its taps are row cubics of [0, 1) values, never -0, NaN or an FP32
+// denormal (checked over every reachable axis fraction ko_axis can form), so the plain clamp gives ko_sat's bits
+float ko_cubic_rsat(float Am1, float A0, float A1, float A2, KoAxis a)
+{
+    const float lam = 1.37f;
+    float r = mad(a.beta, A0, a.betap * A1);
+    r = mad(lam * a.c0, saturate(Am1), r);
+    r = mad(lam * (a.c1 - a.beta), saturate(A0), r);
+    r = mad(lam * (a.c2 - a.betap), saturate(A1), r);
+    return mad(lam * a.c3, saturate(A2), r);
+}
 // Correctly rounded reciprocal: one Newton step on v_rcp_f32 in [2^-32, 2^32] (HIP ko_rcp_refined, exhaustive GPU check),
 // the IEEE division elsewhere
 float ko_rcp_refined(float x)

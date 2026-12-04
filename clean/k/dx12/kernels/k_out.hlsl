@@ -159,7 +159,8 @@ void ko_ellv(float Lw[5][5], KoAxis axx, KoAxis axy, bool unit, out float ellv[4
             [unroll] for (int mr = 0; mr < 4; ++mr)
                 rows[mr] = unit ? ko_cubic_unit(Lw[i + mr][j], Lw[i + mr][j + 1], Lw[i + mr][j + 2], Lw[i + mr][j + 3], axx)
                                 : ko_cubic(Lw[i + mr][j], Lw[i + mr][j + 1], Lw[i + mr][j + 2], Lw[i + mr][j + 3], axx);
-            const float val = ko_cubic(rows[0], rows[1], rows[2], rows[3], axy);
+            const float val = unit ? ko_cubic_rsat(rows[0], rows[1], rows[2], rows[3], axy)
+                                   : ko_cubic(rows[0], rows[1], rows[2], rows[3], axy);
             float lo = Lw[i + 1][j + 1], hi = Lw[i + 1][j + 1];
             lo = min(lo, Lw[i + 1][j + 2]);
             hi = max(hi, Lw[i + 1][j + 2]);
