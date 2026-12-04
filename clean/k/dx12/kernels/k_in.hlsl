@@ -196,12 +196,27 @@ WG_KERNEL(k_in_tiled)
     }
     const int tx0 = ki_max(ki_min((int)kf_R(F.jx + kf_fma((float)(4 * bx0 + 1), hk.a_x, -0.5f)) - 1, F.rw - 1), 0);
     const int ty0 = ki_max(ki_min((int)kf_R(F.jy + kf_fma((float)(4 * by0 + 1), hk.a_y, -0.5f)) - 1, F.rh - 1), 0);
-    for (int q = lane; q < 24 * 24; q += 256) {
-        const int raw_x = tx0 + q % 24, raw_y = ty0 + q / 24;
+    // The part of the 24 x 24 tile this workgroup reads: up to the right / lower neighbour of its last colour centre
+    // (cx of u = 2 (bx0 + 7) + 1, the largest 2 u + 1 = 4 bx0 + 31; cx and cy grow with u and v). About 30 a_x + 4
+    // columns: 24 at Quality, ~19 at Performance, ~14 at Ultra Performance. A tap outside it takes the consumer's
+    // uncached form (ki_tiled_tap, the same value), so the extent decides speed only, never a result.
+    const int tw = WaveReadLaneFirst(ki_max(ki_min((int)kf_R(F.jx + kf_fma((float)(4 * bx0 + 31), hk.a_x, -0.5f)) + 2 - tx0, 24), 1));
+    const int th = WaveReadLaneFirst(ki_max(ki_min((int)kf_R(F.jy + kf_fma((float)(4 * by0 + 31), hk.a_y, -0.5f)) + 2 - ty0, 24), 1));
+    // row = floor(q / tw) as ((q + 0.5) / tw) in FP32: (q + 0.5) / tw lies at least 1 / 48 from an integer for q < 576 and
+    // tw <= 24, far above the product's rounding error, so the truncation is exact
+    const float rtw = WaveReadLaneFirst(1.0f / (float)tw);
+    // the loop runs whole waves (tw * th rounded up to 64), as the full 576-texel loop did; lanes past tw * th compute a
+    // clamped texel and store nothing (576 is a multiple of 64, so q stays below 576 for the row formula above)
+    const int tn = tw * th, tn64 = (tn + 63) & ~63;
+    [loop] for (int q = lane; q < tn64; q += 256) {
+        const int qy = (int)(((float)q + 0.5f) * rtw), qx = q - qy * tw;
+        const int raw_x = tx0 + qx, raw_y = ty0 + qy;
         const int rx = ki_min(raw_x, F.rw - 1), ry = ki_min(raw_y, F.rh - 1);
         const KiTiledTap value = ki_tiled_tap_from_raw(F, kio_color(F, rx, ry));
-        tile_cv[q] = value.cv;
-        tile_om[q] = value.om;
+        if (q < tn) {
+            tile_cv[qy * 24 + qx] = value.cv;   // the 24-wide layout the readers index
+            tile_om[qy * 24 + qx] = value.om;
+        }
     }
     wg_barrier_lds();
     if (active) {
@@ -216,13 +231,13 @@ WG_KERNEL(k_in_tiled)
             [unroll] for (int ddx = -1; ddx <= 1; ++ddx) {
                 const int rx = kio_tap(cx, ddx, 0, F.rw), ry = kio_tap(cy, ddy, 0, F.rh);
                 const int lx = rx - tx0, ly = ry - ty0;
-                const bool cached = (uint)lx < 24u && (uint)ly < 24u;
+                const bool cached = (uint)lx < (uint)tw && (uint)ly < (uint)th;
                 float4 cv;
                 float om;
                 [branch] if (cached) {
                     cv = tile_cv[ly * 24 + lx];
                     om = tile_om[ly * 24 + lx];
-                } else {  // defensive, as HIP: a footprint wider than the tile (the runtime's guard prevents it)
+                } else {  // a tap outside the cached part of the tile: the same value, uncached
                     const KiTiledTap fb = ki_tiled_tap(F, rx, ry);
                     cv = fb.cv;
                     om = fb.om;
