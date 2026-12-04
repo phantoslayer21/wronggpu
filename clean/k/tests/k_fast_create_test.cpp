@@ -4,13 +4,15 @@
 // failures forced for the kernels named on the command line. Prints the result of create, its error and notes, and the
 // kernels prepared and launched.
 //
-//   k_fast_create_test <build dir (dx12/manifest.json)> <model dir (K/model.wgcm)> <map> <options> [fail:<prefix>|badsig:<name>|--frame|--direct-frame]...
+//   k_fast_create_test <build dir (dx12/manifest.json)> <model dir (K/model.wgcm)> <map> <options> [fail:<prefix>|badsig:<name>|backend:<n>|--frame|--direct-frame]...
 //     fail:<prefix>  prepare(kernel) fails for every kernel whose name starts with <prefix>
 //     badsig:<name>  require_d3d12_port(name, ...) fails (the manifest's argument signature does not match)
+//     backend:<n>    the device kind create is told (default 3: the native D3D12 device)
 //     --frame or --direct-frame  run a frame after create (use k_smx_test=rodd_unchecked on the fake device)
 //   output: "created <0|1>", "error <text>", "notes <text>" (newlines as " | "), "prepared <kernel>" per prepare call,
 //   "launched <kernel> <count>" per kernel launched
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -106,18 +108,20 @@ int main(int argc, char** argv) {
   if (argc < 5) return 2;
   FakeDevice dev;
   bool run_frame = false, direct = false;
+  int backend = 3;
   for (int i = 5; i < argc; ++i) {
     if (std::strncmp(argv[i], "fail:", 5) == 0) dev.fail_prefixes.push_back(argv[i] + 5);
     else if (std::strncmp(argv[i], "badsig:", 7) == 0) dev.bad_signatures.push_back(argv[i] + 7);
     else if (std::strcmp(argv[i], "frame") == 0 || std::strcmp(argv[i], "--frame") == 0) run_frame = true;
     else if (std::strcmp(argv[i], "--direct-frame") == 0) run_frame = direct = true;
+    else if (std::strncmp(argv[i], "backend:", 8) == 0) backend = std::atoi(argv[i] + 8);
   }
   WgRtConfig c = {};
   c.build_dir = argv[1];
   c.model_dir = argv[2];
   c.map_path = argv[3];
   c.runtime_options = argv[4];
-  c.backend = 3;
+  c.backend = backend;
   c.max_rw = 853, c.max_rh = 480;
   c.ow = 1280, c.oh = 720;
   KRuntime rt;

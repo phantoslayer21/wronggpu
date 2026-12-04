@@ -12,6 +12,16 @@ bit; the HIP kernel stays the reference. The ports are built only with `--model-
 | `hlsl/*.hlsli` | headers shared by the K ports (included with `clean/dx12/hlsl`) |
 | `k_port_check.py` | the byte-for-byte check of a family of ports against HIP, below |
 
+The two-window stages `k_stage2_e1`, `k_stage2_e0` and `k_stage2_d0_hp` also have `__h` forms: the same
+sources built with `KB_F16` (`hlsl/k_block.hlsli`), where the product classes of HIP's `network=fused16` accumulate in FP16
+(`wgk_mma16`, `v_wmma_f16_16x16x16_f16`; the merge keeps FP32). The native runtime launches them only with `k_approx` and
+the option `k_h16=<stages>` (for example `k_approx=a1,a2;k_h16=e1,e0,d0`; off by default, and `none` keeps it off;
+without `k_approx` it is ignored with a note, and other devices refuse it). They are not bit-exact and are in neither the
+port check nor the softmax self-check. `kernels/k_mma16_probe.hlsl` (built only with `--only`) runs the FP16-accumulating
+product alone, so that the driver's result can be compared with a bit-exact model of the instruction (the rdna4-study's
+`src/study/arith_model.h`, `model_acc16`): it rounds the sum to FP16 after each of the instruction's four steps of four
+products, not once per instruction.
+
 A HIP kernel that takes a struct with pointers inside by value declares that argument as `s<N>:<fields>`
 (`clean/runtime/struct_args.h`): the hybrid and the native device turn each pointer into an arena offset and pass the
 other bytes as they are.

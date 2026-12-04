@@ -53,11 +53,11 @@ def fixture(drop=()):
     return _S[key]
 
 
-def create(options="", fails=(), badsig=(), drop=(), frame=False, direct=False):
+def create(options="", fails=(), badsig=(), drop=(), frame=False, direct=False, backend=3):
     root, build, model, mp = fixture(drop)
     options = "model_k_map=" + mp + (";" + options if options else "")
     args = [exe(), build, model, mp, options]
-    args += ["fail:" + f for f in fails] + ["badsig:" + b for b in badsig]
+    args += ["fail:" + f for f in fails] + ["badsig:" + b for b in badsig] + ["backend:%d" % backend]
     if direct:
         args[4] += ";k_smx_test=rodd_unchecked"
         args.append("--direct-frame")
@@ -109,3 +109,76 @@ class TestFastCreate(unittest.TestCase):
                 for option in ("k_h16", "k_f8", "k_ft", "k_out"):
                     self.assertNotIn(option + "=", got["notes"] + " " + got["kernels"])
                 self.assertEqual([w for w in got["kernels"].split() if w.startswith("filter_level=")], level)
+
+    def test_k_h16_option_prepares_the_h_kernels_with_k_approx_only(self):
+        h = ("k_stage2_e1__h", "k_stage2_e0__h", "k_stage2_d0_hp__h")
+        got = create(FAST + ";k_h16=e1,e0,d0", frame=True)
+        for k in h:
+            self.assertIn(k, got["prepared"])
+        note = got["notes"].split(" | ")[-1]
+        self.assertTrue(note.startswith("model K: k_approx=a1,a2, Fast options on: k_h16; they change the output beyond "
+                                        "the close approximation (opt-in; "), note)
+        self.assertNotIn("close approximation k_approx", note)
+        self.assertNotIn("faster approximation", note)
+        self.assertIn("; k_h16=e1,e0,d0 (FP16-accumulating network stages", note)
+        for opt in (FAST, FAST + ";k_h16=none"):
+            self.assertIn("model K: close approximation k_approx=a1,a2 (opt-in faster approximation; ",
+                          create(opt, frame=True)["notes"])
+        for opt in (FAST + ";k_h16=none", FAST + ";k_h16=e1;k_h16=none"):
+            got = create(opt, frame=True)
+            self.assertEqual([k for k in got["prepared"] if k.endswith("__h")], [])
+            self.assertIn("; k_h16=none (FP16-accumulating network stages", got["notes"])
+            self.assertIn("k_h16=none", got["kernels"].split())
+        for approx in ("k_approx=a1", "k_approx=a2", FAST):
+            got = create(approx + ";k_h16=e1")
+            self.assertEqual([k for k in got["prepared"] if k.endswith("__h")], ["k_stage2_e1__h"])
+        for opt in (FAST, FAST + ";k_h16=e1,e9", FAST + ";k_h16=e1,"):
+            with self.subTest(opt=opt):
+                got = create(opt, frame=True)
+                self.assertEqual(got["created"], "1", got["error"])
+                self.assertEqual([k for k in got["prepared"] if k.endswith("__h")], [])
+                self.assertNotIn("k_h16=", got["notes"])
+        got = create(FAST + ";k_h16=e1", ["k_stage2_e1__h"])
+        self.assertEqual(got["created"], "0")
+        self.assertIn("CreateComputePipelineState(k_stage2_e1__h", got["error"])
+
+    def test_k_h16_without_k_approx_keeps_the_exact_path(self):
+        exact = create(frame=True)
+        got = create("k_h16=e1,e0,d0", frame=True)
+        self.assertEqual((got["prepared"], got["launched"], got["kernels"]),
+                         (exact["prepared"], exact["launched"], exact["kernels"]))
+        self.assertIn("model K: k_h16 ignored (read only with k_approx)", got["notes"])
+        self.assertNotIn("ignored", create("k_h16=none")["notes"])
+        for backend in (0, 2):
+            with self.subTest(backend=backend):
+                refused = create("k_h16=e1", backend=backend)
+                self.assertEqual(refused["created"], "0")
+                self.assertIn("model K: k_h16 runs on the native D3D12 device only", refused["error"])
+                self.assertIn("k_approx runs on the native D3D12 device only",
+                              create(FAST + ";k_h16=e1", backend=backend)["error"])
+
+    def test_k_h16_follows_the_shader_set(self):
+        pre = ("k_stage2_e1__h", "k_stage2_e0__h", "k_stage2_d0_hp__h")
+        got = create(FAST + ";k_h16=e1,e0,d0", drop=pre, frame=True)
+        self.assertNotIn("has no port", got["error"])
+        self.assertEqual([k for k in got["prepared"] if k.endswith("__h")], [])
+        self.assertIn("; k_h16=none", got["notes"])
+        for s, k in (("e1", "k_stage2_e1__h"), ("e0", "k_stage2_e0__h"), ("d0", "k_stage2_d0_hp__h")):
+            self.assertIn("%s runs the standard kernel (no %s in this build)" % (s, k), got["notes"])
+        self.assertEqual(got["error"], create(FAST, drop=pre, frame=True)["error"])
+
+    def test_k_h16_d0_needs_the_compact_head(self):
+        got = create("k_approx=a1;k_head=full;k_h16=e1,d0", frame=True)
+        self.assertEqual([k for k in got["prepared"] if k.endswith("__h")], ["k_stage2_e1__h"])
+        self.assertIn("; k_h16=e1 (FP16-accumulating network stages", got["notes"])
+        self.assertIn("d0 runs the standard kernel (d0's __h form needs the compact head", got["notes"])
+        self.assertIn("; k_h16=none", create("k_approx=a1;k_head=full;k_h16=d0", frame=True)["notes"])
+
+    def test_k_h16_ports_signature(self):
+        for stage, port in (("e1", "k_stage2_e1__h"), ("e0", "k_stage2_e0__h"), ("d0", "k_stage2_d0_hp__h")):
+            with self.subTest(port=port):
+                got = create(FAST + ";k_h16=" + stage, badsig=[port])
+                self.assertEqual(got["created"], "0")
+                self.assertIn(port + " has another argument signature", got["error"])
+                self.assertEqual(got["launched"], {})
+        self.assertNotIn("argument signature", create(FAST, badsig=["k_stage2_e1__h"])["error"])
