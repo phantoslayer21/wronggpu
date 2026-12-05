@@ -20,20 +20,45 @@ class TestKOptionText(unittest.TestCase):
     def test_k_approx_note_wording(self):
         with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.cpp"), encoding="utf-8") as f:
             src = f.read()
-        m = re.search(r"approx_note_ = std::string\(\"model K: close approximation k_approx=\"\)(.*?);\n", src, re.S)
-        self.assertIsNotNone(m, "approx_note_ assignment not found")
-        stmt = m.group(1)
-        fixed = stmt.split("(approx_a1_ ? std::string(")[0]   # the part every k_approx note carries
-        self.assertIn('" (opt-in faster approximation; the default is the standard path)"', fixed)
-        self.assertNotIn("exact", fixed)
+        m = re.search(r"std::string k_approx_lead\(.*?\n}\n", src, re.S)
+        self.assertIsNotNone(m, "k_approx_lead not found")
+        lead = m.group(0)   # the sentence every k_approx note starts with
+        self.assertIn('" (opt-in faster approximation; the default is the standard path)"', lead)
+        self.assertIn("they change the output beyond the close approximation", lead)
+        self.assertNotIn("exact", lead)
         self.assertNotIn("default path is exact", src)
-        a1 = stmt.split("(approx_a1_ ? std::string(")[1]   # the a1 part of the note
+        m = re.search(r"approx_note_ = approx_a1_ \? std::string\((.*?);\n", src, re.S)
+        self.assertIsNotNone(m, "the a1 part of the note not found")
+        a1 = m.group(1)
         self.assertIn("run the standard input stage", a1)
         self.assertNotIn("exact", a1)
         m = re.search(r'frame_note_ = "(model K: k_approx=a1 [^"]*)";', src)
         self.assertIsNotNone(m, "the a1 legacy-input line not found")
         self.assertIn("run the standard input stage", m.group(1))
         self.assertNotIn("exact", m.group(1))
+
+    def test_k_h16_option(self):
+        """k_h16 (the FP16-accumulating __h stage kernels): read with k_approx only, one assignment, off by default."""
+        with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.cpp"), encoding="utf-8") as f:
+            src = f.read()
+        m = re.search(r'if \(option_given\(c, "k_approx"\)\) \{(.*?)\n  \} else \{', src, re.S)
+        self.assertIsNotNone(m, "the k_approx branch not found")
+        self.assertIn('option(c, "k_h16")', m.group(1))
+        self.assertIn('"; k_h16 ignored (none or a comma list of the stages ', m.group(1))
+        self.assertEqual(src.count('option(c, "k_h16")'), 1)
+        self.assertEqual(src.count("h16_ = kh;"), 1)
+        self.assertEqual(re.findall(r'approx_note_ \+= std::string\("; (k_h16|k_f8)="\)', src), ["k_h16", "k_f8"])
+        # k_f8 (the FP8 __q stage kernels) likewise
+        self.assertIn('option(c, "k_f8")', m.group(1))
+        self.assertEqual(src.count('option(c, "k_f8")'), 1)
+        self.assertEqual(src.count("f8d_ = kf8;"), 1)
+        # k_ft (the tuned filter-shape table) is read in the k_approx branch only
+        self.assertIn('option(c, "k_ft")', m.group(1))
+        self.assertEqual(src.count('option(c, "k_ft")'), 1)
+        with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.h"), encoding="utf-8") as f:
+            hdr = f.read()
+        self.assertIn("std::string h16_;", hdr)
+        self.assertIn("std::string f8d_;", hdr)
 
     def test_k_mode_line_wording(self):
         """The front end's K mode line (clean/runtime/interop/backend.cpp) names the default as the standard path and an
