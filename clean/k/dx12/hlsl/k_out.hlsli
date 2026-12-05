@@ -133,6 +133,10 @@ uint ko_f2h(float x) { return wg_ags_call(0x1cu, 0u, 1u, asuint(x) ^ ko_z, 0u); 
 uint ko_f2h(float x) { return wg_f2h(x); }
 #endif
 half kh_round(float x) { return asfloat16((uint16_t)ko_f2h(x)); }
+// 6.7: a linear RGB value on its way into an FP16 target saturates at the largest finite FP16 value, as model M's
+// framebuffer_half (clean/kernels/post.hip), in the exact and the KO_APPROX forms: a finite colour of 65520 or more
+// would otherwise be stored as infinity (HIP's ko_pixel still does). NaN passes through.
+float ko_fb(float v) { return v > 65504.0f ? 65504.0f : (v < -65504.0f ? -65504.0f : v); }
 half kh_bits(uint b) { return asfloat16((uint16_t)b); }
 uint kh_u(half h) { return (uint)asuint16(h); }
 // exact FP16 -> FP32 (the RTZ conversion of an FP16-representable value is exact too)
