@@ -445,6 +445,9 @@ const char* KRuntime::timing_info() {
 bool KRuntime::alloc(DevPtr* p, size_t bytes, bool zero) {
   bytes = std::max<size_t>(bytes, 256);
   if (!alloc_(p, bytes)) return fail("model K: device memory (" + std::to_string(bytes >> 20) + " MiB): " + dev_->err());
+  // the stage, input and output kernels mask their 16-byte loads and stores to the whole address (KB_LD_A16, KW_LD_A16,
+  // k_frame.hlsli kio_texel): a base that is not 16-byte aligned would read the wrong bytes without an error
+  if (*p & 15) return fail("model K: device memory at " + std::to_string(*p) + " is not 16-byte aligned");
   if (zero && !dev_->memset(*p, 0, bytes)) return dfail();
   return true;
 }
@@ -605,6 +608,51 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   if (!ksplit.empty() && ksplit != "m" && ksplit != "off") return fail("model K: k_split must be m or off");
   split_m_ = c.backend == 3 && ksplit != "off";
   // SMX-SELFCHECK-SOURCE END
+  // SMX-SELFCHECK-SOURCE BEGIN (k_split_wide: routes the self-check's e4 / d4 cases; the digest covers it)
+  // k_split_wide (the native D3D12 device, backend 3): a comma list of the NG = 4 wide stages e4, d4 that run as phase
+  // launches spread over many more workgroups (k_split_<stage>_*: clean/k/dx12/kernels/k_block_split_wide.hlsl), the same
+  // arithmetic and output bytes as their one launch (k_stagew4_e4 / _d4, at most 24 windows: 1440p output and below; the
+  // NG = 2 form of more windows keeps its one launch); the create-time self-check runs that form for those stages' cases
+  // (launch() redirects them). Default (not given): e4,d4. "off": every one launch. Other devices always take the one launch.
+  {
+    const std::string ksw = option(c, "k_split_wide");
+    std::string list = "e4,d4";
+    if (ksw == "off") list.clear();
+    else if (!ksw.empty()) {
+      list.clear();
+      for (size_t a = 0; a < ksw.size();) {
+        size_t b = ksw.find(',', a);
+        if (b == std::string::npos) b = ksw.size();
+        const std::string s = ksw.substr(a, b - a);
+        if (s != "e4" && s != "d4") return fail("model K: k_split_wide must be off or a comma list of e4, d4");
+        if (list.find(s) == std::string::npos) list += (list.empty() ? "" : ",") + s;
+        a = b + 1;
+      }
+    }
+    split_wide_list_ = c.backend == 3 ? list : std::string();
+    split_wide_default_ = !split_wide_list_.empty() && ksw.empty();
+  }
+  // k_split_wide_test=order (developer builds only, test hook): W2 is launched before W1 (it reads the H scratch before
+  // this frame's W1 wrote it), so a split stage's output must differ: the card's negative control that the split ran
+  const std::string kswt = option(c, "k_split_wide_test");
+#ifdef WG_DEV_DIAGNOSTICS
+  if (!kswt.empty() && kswt != "order") return fail("model K: k_split_wide_test must be order");
+  split_wide_order_test_ = kswt == "order";
+#else
+  if (!kswt.empty()) return fail("model K: k_split_wide_test is a test hook of developer builds only");
+#endif
+  // SMX-SELFCHECK-SOURCE END
+  // k_e0_mr (the native D3D12 device, backend 3; on by default): stage e0's two-window kernel k_stage2_e0 runs as k_stage2_e0_mr
+  // (clean/k/dx12/kernels/k_block.hlsl: KB_MERGE_ROLL = 1, the merge's K loop kept as a loop of one tile; the same products in the same
+  // order, byte-identical output). Unset, a k_stage2_e0_mr pipeline that fails to prepare (refused by the driver, or its
+  // shader file missing or damaged) falls back
+  // to k_stage2_e0 with a note (a port missing from the shader set stays an error); k_e0_mr=on keeps the refusal, k_e0_mr=off never takes it
+  {
+    const std::string mr = option(c, "k_e0_mr");
+    if (!mr.empty() && mr != "on" && mr != "off") return fail("model K: k_e0_mr must be on or off");
+    e0_mr_ = c.backend == 3 && mr != "off";
+    e0_mr_default_ = e0_mr_ && mr.empty();
+  }
   // k_fill=<0..255> (test use, changes no value a frame writes): every buffer a frame writes and both history copies are
   // filled with this byte after allocation, before the first frame, so that a test with a different byte per backend
   // sees a write a frame did not make (first-frame and reset-only writes included) as a difference
@@ -701,6 +749,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (f8data_.count(name) || (st.head && !compact_head_)) continue;
       const std::string kernel = std::string("k_stage2_") + name + (st.head ? "_hp" : "");
       if (!dev_->require_d3d12_port(kernel, st.head ? "s184:p19.b32,p,p,p" : "s184:p19.b32,p")) return dfail();
+      // k_e0_mr: the port that runs in its place takes the same arguments
+      if (e0_mr_ && std::strcmp(name, "e0") == 0 && !dev_->require_d3d12_port("k_stage2_e0_mr", "s184:p19.b32,p")) return dfail();
       if (c.backend == 3 && std::strcmp(name, "d1") == 0 &&
           !dev_->require_d3d12_port(kernel + "__rodd", "s184:p19.b32,p")) return dfail();
       const auto& weight = blobs_.at(name);
@@ -755,6 +805,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // the own output buffer (tests): dense RGB f32, dense RGBA f32 (FrameIo.out_rgba32f) or RGBA16F rows that fit
   if (!external_io_ && !alloc(&out_, (size_t)W_ * H_ * 16, true)) return false;
   if (split_m_ && !split_alloc()) return false;  // k_split's scratch (filled with the rest by k_fill, below)
+  if (!split_wide_list_.empty() && !split_wide_alloc()) return false;  // k_split_wide's scratch (k_fill, below), as k_split's
   if (fill_ >= 0) {  // k_fill (test hook): the sentinel in everything a frame writes, before the first frame
     auto fillb = [&](DevPtr p, size_t bytes) { return !p || dev_->memset(p, fill_, std::max<size_t>(bytes, 256)); };
     bool ok = true;
@@ -767,6 +818,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     if (split_m_)  // k_split's scratch: written by the phases of stage m, so filled like the rest
       ok = ok && fillb(split_z_, split_bytes_[0]) && fillb(split_x1_, split_bytes_[1]) &&
            fillb(split_a_, split_bytes_[2]) && fillb(split_h_, split_bytes_[3]);
+    for (int i = 0; i < 5; ++i) ok = ok && fillb(split_wide_[i], split_wide_bytes_[i]);  // k_split_wide's scratch (0: none)
     if (!ok) return dfail();
   }
   // the filter-shape table (spec 43 section 7) of every level, computed once; a frame reads its level's set
@@ -780,17 +832,63 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   }
   if (!dev_->sync()) return dfail();
   // the native device prepares (loads, verifies and compiles) every kernel this context can select now: a missing or
-  // corrupt shader fails create here, not at the first frame
+  // corrupt shader fails create here, not at the first frame, with two exceptions under the defaults. With k_split_wide
+  // unset, a phase pipeline (k_split_e4_* / k_split_d4_*) that fails to prepare (refused, or its shader file missing or
+  // damaged) sends its stage back to the one launch with a note; with k_e0_mr unset, k_stage2_e0_mr likewise falls back to
+  // k_stage2_e0. A kernel the manifest lacks, or a phase port with another argument signature, still fails create. An
+  // explicit option keeps the refusal; k_split_wide=off and k_e0_mr=off are the way back.
   if (c.backend == 3) {
-    for (const std::string& k : d3d12_kernels())
-      if (!dev_->prepare(k)) return dfail();
+    auto wide_phase = [](const std::string& k) {
+      return k.compare(0, 8, "k_split_") == 0 && k.size() > 10 && (k[8] == 'e' || k[8] == 'd') && k[9] == '4';
+    };
+    // checked before the loop, so that the default's fallback in it never takes a phase port that is unavailable or has
+    // another argument signature for a refused pipeline
+    if (split_wide_default_)
+      for (const std::string& k : d3d12_kernels())
+        if (wide_phase(k) && !dev_->require_d3d12_port(k, "s184:p19.b32,p,p,p,p,p")) return dfail();
+    for (const std::string& k : d3d12_kernels()) {
+      if (dev_->prepare(k)) continue;
+      // the default split wide stages are an optimisation: a phase pipeline that fails to prepare (refused, or a missing or
+      // damaged shader file) sends its stage back to the one launch
+      // (k_stagew4_<stage>, prepared in this loop; the same bytes); an explicit k_split_wide keeps the refusal
+      if (split_wide_default_ && wide_phase(k)) {
+        const std::string stage = k.substr(8, 2);
+        if (!split_wide_on(stage)) continue;
+        split_wide_list_ = split_wide_list_ == stage ? std::string() : stage == "e4" ? "d4" : "e4";
+        notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: ") + k + " refused (" + dev_->err() + "); stage " + stage +
+                  " takes the one launch (k_stagew4_" + stage + "), output unchanged";
+        continue;
+      }
+      // the default rolled e0 is an optimisation: a k_stage2_e0_mr pipeline that fails to prepare (as above) gives the plain
+      // e0 (prepared in this loop)
+      if (!(e0_mr_default_ && k == "k_stage2_e0_mr")) return dfail();
+      e0_mr_ = false;
+      notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: k_stage2_e0_mr refused (") + dev_->err() +
+                "); stage e0 runs k_stage2_e0";
+    }
     prepared_ = true;
   }
   // the create-time self-check. A split stage m (k_split=m) that fails it is not a refusal: stage m takes the one launch
   // (k_split=off's path: the same bytes, the same reference hashes), the self-check runs again on that path, and create
   // refuses only when that fails too (both reasons in the error)
   const std::string notes_before = notes_;
-  if (!smx_select(c.backend, smx_test_)) {
+  bool smx_ok = smx_select(c.backend, smx_test_);
+  // k_split_wide: split wide stages that fail the self-check are not a refusal either: they take the one launch (the same
+  // bytes, the same reference hashes) and the self-check runs again; a failure then goes on to stage m's rule below
+  if (!smx_ok && !split_wide_list_.empty()) {
+    std::string wide_why = err_;
+    for (char& ch : wide_why)
+      if (ch == '\n' || ch == '\r') ch = ' ';
+    const std::string stages = split_wide_list_;
+    notes_ = notes_before;
+    err_.clear();
+    split_wide_list_.clear();
+    smx_ok = smx_select(c.backend, smx_test_);
+    if (smx_ok)
+      notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: the create-time self-check failed on the split form of ") +
+                stages + " (" + wide_why + "); they take the one launch, output unchanged";
+  }
+  if (!smx_ok) {
     if (!split_m_) return false;
     std::string split_why = err_;
     for (char& ch : split_why)
@@ -807,6 +905,12 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
               std::string("model K: the create-time self-check failed on the split form of stage m (") + split_why +
               "); stage m takes the one launch (k_stagew4_m), output unchanged";
     err_.clear();
+  }
+  // the self-check's split launches wrote the scratch of k_split_wide: the first frame starts from the k_fill sentinel again
+  if (fill_ >= 0 && split_wide_[0]) {
+    for (int i = 0; i < 5; ++i)
+      if (split_wide_[i] && !dev_->memset(split_wide_[i], fill_, std::max<size_t>(split_wide_bytes_[i], 256))) return dfail();
+    if (!dev_->sync()) return dfail();
   }
   if (!approx_note_.empty()) notes_ += (notes_.empty() ? "" : "\n") + approx_note_;
   return true;
@@ -827,7 +931,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
 //   table can give (clean/k/dx12/gen_k_smx_selfcheck.py, bound to the shader sources by smx_selfcheck_digest.py).
 // The mix form is used when its probe and all its cases match; else the round-to-odd ports when theirs all match (one
 // note of create); else create fails, naming the first case that differs. Every kernel the context can select is
-// prepared at create (KRuntime::create, Device::prepare): a missing or corrupt shader fails create.
+// prepared at create (KRuntime::create, Device::prepare): a missing or corrupt shader fails create, except where a default
+// falls back with a note (k_split_wide's phase kernels and k_stage2_e0_mr go back to their one-launch kernels).
 // Test hook (developer builds only, WG_DEV_DIAGNOSTICS): runtime option k_smx_test = mix_fail (the mix form counts as
 // failed), both_fail (both forms count as failed), rodd_unchecked (the round-to-odd ports without the check; for the
 // frame test's negative control), split_fail (the split form of stage m counts as failed, so create takes the one
@@ -1097,6 +1202,16 @@ bool KRuntime::launch(const char* kernel, unsigned grid, unsigned block, void* a
   if (split_m_ && std::strncmp(kernel, "k_stagew4_m", 11) == 0 && (!kernel[11] || std::strcmp(kernel + 11, "__rodd") == 0))
     return split_m(kernel[11] != 0, a0);
   // SMX-SELFCHECK-SOURCE END
+  // SMX-SELFCHECK-SOURCE BEGIN (k_split_wide: the e4 / d4 kernel-name redirect; the digest covers it)
+  // k_split_wide: the listed stages (the frame's and the self-check's) as their phase launches: k_stagew4_e4 / _d4 (+ __rodd);
+  // k_stagew2_e4 / _d4 (more than 24 windows) keep their one launch
+  if (!split_wide_list_.empty() && std::strncmp(kernel, "k_stagew4_", 10) == 0 && (kernel[10] == 'e' || kernel[10] == 'd') &&
+      kernel[11] == '4' && (!kernel[12] || std::strcmp(kernel + 12, "__rodd") == 0)) {
+    const std::string stage(kernel + 10, 2);
+    if (split_wide_on(stage)) return split_wide(stage, kernel[12] != 0, a0);
+  }
+  // SMX-SELFCHECK-SOURCE END
+  if (e0_mr_ && std::strcmp(kernel, "k_stage2_e0") == 0) kernel = "k_stage2_e0_mr";  // k_e0_mr=on
   void* args[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
   if (pending_mark_ >= 0) {
     const int e = pending_mark_;
@@ -1150,6 +1265,62 @@ bool KRuntime::split_alloc() {
   split_bytes_[3] = tok * 4 * st.C * 2;       // H
   return alloc(&split_z_, split_bytes_[0]) && alloc(&split_x1_, split_bytes_[1]) &&
          alloc(&split_a_, split_bytes_[2]) && alloc(&split_h_, split_bytes_[3]);
+}
+// SMX-SELFCHECK-SOURCE END
+
+// SMX-SELFCHECK-SOURCE BEGIN (k_split_wide: the phase launches and scratch; the digest covers them)
+bool KRuntime::split_wide_on(const std::string& stage) const {
+  for (size_t a = 0; a < split_wide_list_.size(); a += 3)
+    if (split_wide_list_.compare(a, 2, stage) == 0) return true;
+  return false;
+}
+
+// k_split_wide: a wide stage as five launches (clean/k/dx12/kernels/k_block_split_wide.hlsl), joined by the dispatch
+// boundaries. Encoder (e4): attention per (window, head), Wo per (window, output tile), W1 per (window, two hidden
+// tiles), W2 per (window, output tile), the merge per (window, merge output tile; one wave). Decoder (d4): the expand
+// per (window, four expand tiles), then attention, Wo, W1, W2 as the encoder's. Each phase reads the block parameters of the
+// one launch's and the scratch the phase before wrote.
+bool KRuntime::split_wide(const std::string& stage, bool rodd, void* params) {
+  const KBlkParams& p = *static_cast<const KBlkParams*>(params);
+  const KStageInfo& st = *k_stage(stage);
+  const int nwin = p.nwx * p.nwy, kt = st.C / 16, ht = 4 * st.C / 16;
+  if (nwin > split_wide_cap_)
+    return fail("model K: k_split_wide: stage " + stage + " has " + std::to_string(nwin) + " windows, the scratch holds " +
+                std::to_string(split_wide_cap_));
+  const std::string s = "k_split_" + stage + "_";
+  auto run = [&](const char* phase, int per_window, unsigned block) {
+    return launch((s + phase).c_str(), (unsigned)(nwin * per_window), block, params, &split_wide_[0], &split_wide_[1],
+                  &split_wide_[2], &split_wide_[3], &split_wide_[4]);
+  };
+  // the W1 grid is HT / 2 groups per window: KS_HB = 2 in k_block_split_wide.hlsl (a change of KS_HB changes it here)
+  const bool enc = st.kind == 'e';
+  if (split_wide_order_test_)  // test hook k_split_wide_test=order: W2 before W1 (a wrong output on purpose)
+    return (enc || run("expand", ht / 4, 128)) && run(rodd ? "attn__rodd" : "attn", st.heads, 128) && run("wo", kt, 128) &&
+           run("w2", kt, 128) && run("w1", ht / 2, 128) && (!enc || run("merge", st.C_next / 16, 32));
+  return (enc || run("expand", ht / 4, 128)) && run(rodd ? "attn__rodd" : "attn", st.heads, 128) && run("wo", kt, 128) &&
+         run("w1", ht / 2, 128) && run("w2", kt, 128) && (!enc || run("merge", st.C_next / 16, 32));
+}
+
+// k_split_wide's scratch (FP16): Z [windows][64][heads x 32], X1, A and XS [windows][64][C], H [windows][64][4 C], for the
+// most windows a split stage has: e4 / d4 split only their NG = 4 form (at most 24 windows, wide_ng).
+bool KRuntime::split_wide_alloc() {
+  int C = 0, heads = 0;
+  for (const char* name : {"e4", "d4"}) {
+    if (!split_wide_on(name)) continue;
+    const KStageInfo& st = *k_stage(name);
+    if (st.heads != 4 || (st.kind != 'e' && st.kind != 'd') || (st.C != 96 && st.C != 128))
+      return fail(std::string("model K: k_split_wide: stage ") + name + " is not a wide stage of 4 heads and C = 96 or 128");
+    C = std::max(C, st.C);
+    heads = std::max(heads, st.heads);
+  }
+  split_wide_cap_ = 24;
+  const size_t tok = (size_t)split_wide_cap_ * 64;
+  const size_t bytes[5] = {tok * heads * 32 * 2, tok * C * 2, tok * C * 2, tok * 4 * C * 2, tok * C * 2};
+  for (int i = 0; i < 5; ++i) {
+    split_wide_bytes_[i] = bytes[i];
+    if (!alloc(&split_wide_[i], bytes[i])) return false;
+  }
+  return true;
 }
 // SMX-SELFCHECK-SOURCE END
 
@@ -1297,6 +1468,8 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
   DevPtr cin = io && io->color ? io->color : color_, din = io && io->depth ? io->depth : depth_;
   DevPtr min_ = io && io->motion ? io->motion : motion_;
   if (native_direct_) cin = din = min_ = 0;
+  // the colour loads mask the address to 16 bytes (8 for KIO_C16): an interior pointer from the caller would read the wrong texels
+  if (cin & 15) return fail("model K: the colour input at " + std::to_string(cin) + " is not 16-byte aligned");
   // input_copy (io->raw_inputs): the interop's copies of the game's textures in pitched rows, read directly (KIO_C16:
   // RGBA16F colour, not divided by pi: K applies kappa; R32F depth; KIO_M16: FP16 motion of motion_channels channels
   // with m = ms r + mo applied on load, as input_convert would have written it)
@@ -1649,6 +1822,14 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
   if (split_m_)  // k_split: stage m's phase kernels (k_stagew4_m[__rodd] stay listed above, unused while split)
     for (const char* k : {"k_split_m_attn", "k_split_m_attn__rodd", "k_split_m_wo", "k_split_m_w1", "k_split_m_w2"})
       v.push_back(k);
+  for (const char* sname : {"e4", "d4"}) {  // k_split_wide: the phase kernels of the split stages
+    if (!split_wide_on(sname)) continue;
+    const std::string s = std::string("k_split_") + sname + "_";
+    for (const char* ph : {"expand", "attn", "attn__rodd", "wo", "w1", "w2", "merge"})
+      if ((std::strcmp(ph, "expand") != 0 || sname[0] == 'd') && (std::strcmp(ph, "merge") != 0 || sname[0] == 'e'))
+        v.push_back(s + ph);
+  }
+  if (e0_mr_) v.push_back("k_stage2_e0_mr");  // k_e0_mr: the stage's kernel runs under this name
   v.push_back("k_mix_probe");
   v.push_back("k_mix_probe__rodd");
   v.push_back((compact_head_ ? "k_out_pixel_c" : "k_out_pixel") + d);
@@ -1716,7 +1897,8 @@ const char* KRuntime::kernels() {
                   " legacy_color_launches=" + std::to_string(legacy_color_launches_) +
                   " legacy_base_launches=" + std::to_string(legacy_base_launches_) +
                   (fast_ ? " k_fast=1" : "") + (expo_v051_ ? " k_expo_rule=v051" : "") +
-                  smx_note_ + (split_m_ ? " split=m" : "") + approx_tag() + " hidden=fused_d0" + std::string(" head=") +
+                  smx_note_ + (split_m_ ? " split=m" : "") +
+                  (split_wide_list_.empty() ? std::string() : " split_wide=" + split_wide_list_) + approx_tag() + " hidden=fused_d0" + std::string(" head=") +
                   (compact_head_ ? "compact" : "full") +
                   " base=" + std::to_string(Bw_) + "x" + std::to_string(Bh_) +
                   " hdr=" + (hdr_ ? "1" : "0") + " mv=render" +

@@ -153,12 +153,12 @@ float4 kio_texel(KFrameIn F, int x, int y)
 #if WG_DIRECT_TEXTURES
     return nd_raw_color_xy(x, y);
 #else
-    const uint i = ((uint)y * (uint)F.cpitch + (uint)x) * 4u;
+    const uint ti = (uint)y * (uint)F.cpitch + (uint)x;
     if ((F.flags & KIO_C16) != 0) {
-        const uint2 h = wg_ld64(F.color, i * 2u);
+        const uint2 h = wg_mem.Load2(((F.color >> 3) + ti) << 3);
         return float4(wg_h2f_lo(h.x), wg_h2f_hi(h.x), wg_h2f_lo(h.y), wg_h2f_hi(h.y));
     }
-    return wg_ld4f(F.color, i * 4u);
+    return asfloat(wg_mem.Load4(((F.color >> 4) + ti) << 4));
 #endif
 }
 float4 kio_color(KFrameIn F, int ix, int iy)
@@ -194,7 +194,7 @@ void kio_motion(KFrameIn F, int x, int y, out float mvx, out float mvy)
         mvy = wg_h2f_hi(r);
         return;
     }
-    const float2 m = asfloat(wg_ld64(F.motion, ((uint)y * (uint)F.mpitch + (uint)x) * 8u));
+    const float2 m = asfloat(wg_mem.Load2(((F.motion >> 3) + (uint)y * (uint)F.mpitch + (uint)x) << 3));
     mvx = m.x;
     mvy = m.y;
 #endif
@@ -259,7 +259,7 @@ float kio_encode(float Y)
 // spec 42 section 1 (draft 2): t0 = v00 + (v10 - v00) fx, t1 = v01 + (v11 - v01) fx, (t0 (1 - fy)) + (t1 fy)
 float4 kio_texel_h4(uint img, uint idx)
 {
-    const uint2 q = wg_ld64(img, idx * 8u);
+    const uint2 q = wg_mem.Load2(((img >> 3) + idx) << 3);
     return float4(wg_h2f_lo(q.x), wg_h2f_hi(q.x), wg_h2f_lo(q.y), wg_h2f_hi(q.y));
 }
 float4 kio_bilinear4(uint img, int w, int h, float cx, float cy)

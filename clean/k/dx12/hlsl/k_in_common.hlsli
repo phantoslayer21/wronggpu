@@ -46,11 +46,29 @@ float ki_decode(float t)
 #else
 float ki_phi_log2(float x) { return ki_log2(x); }
 #endif
+float ki_div_inrange_phi(float a, float b)
+{
+#if KI_HWMATH
+    return ki_div(a, b);
+#else
+    const uint ua = asuint(a), ub = asuint(b);
+    const uint ea = (ua >> 23) & 255u, eb = (ub >> 23) & 255u;
+    const float bs = asfloat((ub & 0x807fffffu) | 0x3f800000u);
+    float ys = rcp(bs);
+    ys = mad(mad(-bs, ys, 1.0f), ys, ys);
+    const float y = ys * asfloat((254u - eb) << 23);
+    float q = a * y;
+    q = mad(mad(-b, q, a), y, q);
+    q = mad(mad(-b, q, a), y, q);
+    [branch] if ((ea - 92u > 70u && (ua != 0u || (ub >> 31) != 0u)) || eb - 92u > 70u) q = kf_div(a, b);
+    return q;
+#endif
+}
 float ki_phi(float Y, bool hdr)
 {
     if (hdr) {
         const float Yp = kf_max(Y, 0.0f);
-        return ki_div(ki_phi_log2(kf_fma(Yp, 12.0f, 1.0f)) * kf_bits(0x3F317218u), Yp + kf_bits(0x358637BDu));
+        return ki_div_inrange_phi(ki_phi_log2(kf_fma(Yp, 12.0f, 1.0f)) * kf_bits(0x3F317218u), Yp + kf_bits(0x358637BDu));
     }
     return kf_fma(Y, 3.0f, 1.0f);
 }
@@ -146,14 +164,14 @@ KiFine ki_fine(KInParams P, KiHost k, int fx, int fy)
 float3 ki_rgb(KFrameIn F, float4 c) { return kf_opq3(F.kappa * max(c.xyz, 0.0f)); }
 void ki_store_x0(uint x0, int id, int k, float c0, float c1, float c2, float c3)
 {
-    wg_st64(x0, ((uint)id * 16u + 4u * (uint)k) * 2u,
-            uint2(kh_round_bits(c0) | (kh_round_bits(c1) << 16), kh_round_bits(c2) | (kh_round_bits(c3) << 16)));
+    wg_mem.Store2(((x0 >> 3) + (uint)id * 4u + (uint)k) << 3,
+                  uint2(kh_round_bits(c0) | (kh_round_bits(c1) << 16), kh_round_bits(c2) | (kh_round_bits(c3) << 16)));
 }
 
 #if defined(KI_TILED_PACKED_S)
 void ki_store_tiled_x0(uint x0, int id, int k, uint c0, uint c1, float c2, float c3)
 {
-    wg_st64(x0, ((uint)id * 16u + 4u * (uint)k) * 2u,
-            uint2(c0 | (c1 << 16), kh_round_bits(c2) | (kh_round_bits(c3) << 16)));
+    wg_mem.Store2(((x0 >> 3) + (uint)id * 4u + (uint)k) << 3,
+                  uint2(c0 | (c1 << 16), kh_round_bits(c2) | (kh_round_bits(c3) << 16)));
 }
 #endif
