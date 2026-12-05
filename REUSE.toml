@@ -75,3 +75,18 @@ path = "clean/linux/**"
 precedence = "aggregate"
 SPDX-FileCopyrightText = ["2026 phantoslayer21", "2026 j0nsh1n"]
 SPDX-License-Identifier = "MIT"
+
+# New files of this change: GPL-3.0-only, the licence of rel/0.7.0 (asked for in the review of #313 / #314).
+# The licence text is in LICENSES/GPL-3.0-only.txt.
+[[annotations]]
+path = [
+    "clean/k/dx12/kernels/k_mma16_probe.hlsl",
+    "clean/k/tests/k_fast_create_test.cpp",
+    "clean/k/tests/k_filter_table_tuned_test.cpp",
+    "clean/k/tests/test_k_fast_create.py",
+    "clean/k/tests/test_k_filter_table_tuned.py",
+    "clean/k/tests/test_k_h16_kernels.py",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 phantoslayer21"
+SPDX-License-Identifier = "GPL-3.0-only"

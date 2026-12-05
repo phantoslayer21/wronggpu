@@ -553,7 +553,7 @@ class TestKRuntimeD3D12(unittest.TestCase):
         refuses."""
         for tags in ("a1", "a2", "a1,a2"):
             with self.subTest(tags=tags):
-                got = self.leg("k_approx=" + tags)
+                got = self.leg("k_approx=" + tags + ";k_h16=none")
                 self.assertTrue(got["ok"], got)
                 self.assertEqual(got["k_approx"], tags)
                 self.assertEqual(len(got["notes"]), 1, got)
@@ -672,14 +672,15 @@ class TestKRuntimeD3D12(unittest.TestCase):
                     del rt
 
     def test_native_k_approx_frames(self):
-        """k_approx=a1,a2 against nothing set, frame by frame (1440p Quality, a reset, steady frames and a smaller
-        render size): every approximate frame runs the a1 tiled input and the a2 output forms and no exact one, every
-        default frame none of them; the approximate output differs from the exact one and stays within loose bounds.
+        """k_approx=a1,a2 (its default network and filter-table forms off) against nothing set, frame by frame (1440p
+        Quality, a reset, steady frames and a smaller render size): every approximate frame runs the a1 tiled input and
+        the a2 output forms and no exact one, every default frame none of them; the approximate output differs from the
+        exact one and stays within loose bounds.
         Negative controls: the variant check fails on a default frame, the closeness check on identical outputs and on
         a perturbed output."""
         out, mr = self.QUALITY["out"], self.QUALITY["max_render"]
         ex = self.make(3, True, False, "", out, mr)
-        ap = self.make(3, True, False, "k_approx=a1,a2", out, mr)
+        ap = self.make(3, True, False, "k_approx=a1,a2;k_h16=none", out, mr)
         pos = os.path.getsize(TRACE) if os.path.exists(TRACE) else 0
         try:
             for i, fr in enumerate(self.FRAMES_Q):

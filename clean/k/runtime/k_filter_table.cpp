@@ -55,7 +55,7 @@ int k_filter_level(int rw, int rh, int W, int H) {
   return r < 0.0 ? 0 : r > 7.0 ? 7 : (int)r;
 }
 
-void k_filter_table(int level, int theta, uint16_t* out) {
+void k_filter_table_tuned(int level, const KFilterTableParams& p, uint16_t* out) {
   const float Q = 8.0f * (1.0f + bits_f32(0x38D1B717u));  // 7.1: Q = 8 (1 + 1e-4)
   const float phi = (3.0f * (float)level) / 8.0f + 1.0f;   // level factor
   const float sqrt_half = std::sqrt(0.5f);                 // RN32(sqrt(1/2))
@@ -69,9 +69,9 @@ void k_filter_table(int level, int theta, uint16_t* out) {
     const bool F0 = (flags & 1) != 0, F1 = (flags & 2) != 0, F2 = (flags & 4) != 0;
     const float a = value((idx / 16) % 16), b = value(idx % 16);
     // 7.2 widths
-    const bool narrow = !F2 && F1;
-    const float hi = narrow ? 0.5f : 2.1f;
-    float lo = narrow ? 0.1f : 0.17f;
+    const bool narrow = (p.f2_keep_narrow || !F2) && F1;
+    const float hi = narrow ? p.narrow_hi : p.wide_hi;
+    float lo = narrow ? p.narrow_lo : p.wide_lo;
     // 7.3 direction
     const float s = std::fabs(b) + std::fabs(a);
     const float omega = s < 0.25f ? 1.0f - 4.0f * std::fabs(b) : std::fabs(a) / s;
@@ -82,13 +82,13 @@ void k_filter_table(int level, int theta, uint16_t* out) {
     const float r2 = a * a + b * b;
     // 7.4 major width
     float M = (hi - lo) * (r2 / (r2 + 1.0f)) + lo;
-    if (narrow && M > 0.4f) lo = 0.08f;
-    if (theta == 0) {
-      lo = vmax(0.2f, lo);
+    if (narrow && M > 0.4f) lo = p.narrow_lo_tight;
+    if (p.theta_floor > 0.0f) {
+      lo = vmax(p.theta_floor, lo);
       M = vmax(lo, M);
     }
-    if (F2) {
-      lo = vmax(0.5f, lo);
+    if (F2 && p.f2_floor > 0.0f) {
+      lo = vmax(p.f2_floor, lo);
       M = vmax(lo, M);
     }
     // 7.5 axes
@@ -131,10 +131,73 @@ void k_filter_table(int level, int theta, uint16_t* out) {
   }
 }
 
+void k_filter_table(int level, int theta, uint16_t* out) {
+  KFilterTableParams p;
+  if (theta == 0) p.theta_floor = 0.2f;
+  k_filter_table_tuned(level, p, out);
+}
+
 std::vector<uint16_t> k_filter_table(int level, int theta) {
   std::vector<uint16_t> t((size_t)kFilterEntries * kFilterValues);
   k_filter_table(level, theta, t.data());
   return t;
+}
+
+bool k_filter_table_preset(const char* name, KFilterTableParams* out) {
+  if (!name || !*name) return false;
+  KFilterTableParams p;
+  if (std::strcmp(name, "base") == 0) {
+    // neutral control: identical to k_filter_table(level, 1)
+  } else if (std::strcmp(name, "th0") == 0) {
+    p.theta_floor = 0.2f;
+  } else if (std::strcmp(name, "th15") == 0) {
+    p.theta_floor = 0.15f;
+  } else if (std::strcmp(name, "wlo24") == 0) {
+    p.wide_lo = 0.24f;
+  } else if (std::strcmp(name, "wlo30") == 0) {
+    p.wide_lo = 0.30f;
+  } else if (std::strcmp(name, "wlo12") == 0) {
+    p.wide_lo = 0.12f;
+    p.wide_hi = 1.4f;
+  } else if (std::strcmp(name, "nsharp") == 0) {
+    p.narrow_lo = 0.075f;
+    p.narrow_lo_tight = 0.06f;
+    p.narrow_hi = 0.35f;
+  } else if (std::strcmp(name, "nsoft") == 0) {
+    p.narrow_lo = 0.14f;
+    p.narrow_lo_tight = 0.12f;
+    p.narrow_hi = 0.65f;
+  } else if (std::strcmp(name, "f2lo25") == 0) {
+    p.f2_floor = 0.25f;
+  } else if (std::strcmp(name, "f2off") == 0) {
+    p.f2_floor = 0.0f;
+    p.f2_keep_narrow = true;
+  } else if (std::strcmp(name, "lm1") == 0) {
+    p.level_offset = -1;
+  } else if (std::strcmp(name, "lm2") == 0) {
+    p.level_offset = -2;
+  } else if (std::strcmp(name, "lp1") == 0) {
+    p.level_offset = 1;
+  } else if (std::strcmp(name, "wlo24_lp1") == 0) {
+    p.wide_lo = 0.24f;
+    p.level_offset = 1;
+  } else if (std::strcmp(name, "f2off_nsharp") == 0) {
+    p.f2_floor = 0.0f;
+    p.f2_keep_narrow = true;
+    p.narrow_lo = 0.08f;
+    p.narrow_lo_tight = 0.065f;
+    p.narrow_hi = 0.40f;
+  } else if (std::strcmp(name, "f2lo25_wlo24") == 0) {
+    p.f2_floor = 0.25f;
+    p.wide_lo = 0.24f;
+  } else if (std::strcmp(name, "f2lo25_lm1") == 0) {
+    p.f2_floor = 0.25f;
+    p.level_offset = -1;
+  } else {
+    return false;
+  }
+  if (out) *out = p;
+  return true;
 }
 
 }  // namespace wgrt
