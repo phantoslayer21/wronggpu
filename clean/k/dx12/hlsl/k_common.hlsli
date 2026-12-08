@@ -32,8 +32,15 @@
 // pair (x 0x10001): with the plain 0 / 1 value the driver proved the high half's xor zero and dropped it (then fused
 // that half's multiply and add into v_pk_fma_f16).
 uint wgk_zero() { return wg_grid_ >> 31; }
+#if defined(KB_F16) && KB_F16
+// the Fast FP16-accumulating forms (KB_F16; never Exact) round as the driver chooses: no barriers there (vkd3d-proton /
+// ACO keeps the operations apart anyway: the same Fast output, measured, with fewer instructions)
+uint wgk_opq(uint v) { return v; }
+uint4 wgk_opq4(uint4 v) { return v; }
+#else
 uint wgk_opq(uint v) { return v ^ (wgk_zero() * 0x10001u); }
 uint4 wgk_opq4(uint4 v) { return v ^ (wgk_zero() * 0x10001u); }
+#endif
 half2 wgk_h2(uint u) { return asfloat16(uint16_t2((uint16_t)(u & 0xffffu), (uint16_t)(u >> 16))); }
 uint wgk_u(half2 h) { uint16_t2 v = asuint16(h); return (uint)v.x | ((uint)v.y << 16); }
 half2 wgk_c2(uint h) { return wgk_h2((h & 0xffffu) * 0x10001u); }   // splatted FP16 constant (bits; no cast rounding)

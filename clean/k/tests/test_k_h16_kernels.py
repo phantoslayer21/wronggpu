@@ -46,7 +46,37 @@ def mask_error(decl):
     return None
 
 
+KCOMMON_HLSLI = os.path.join(ROOT, "clean", "k", "dx12", "hlsl", "k_common.hlsli")
+OPQ_DEFS = re.compile(r"^uint4? wgk_opq4?\(uint4? v\) \{ return (.*?); \}$", re.M)
+
+
+def opq_forms(text):
+    """(Fast forms, exact forms) of wgk_opq / wgk_opq4: the definitions inside the KB_F16 branch and inside its #else;
+    None when the file does not hold exactly that one KB_F16 / #else pair with all four definitions."""
+    m = re.search(r"^#if defined\(KB_F16\) && KB_F16\n(.*?)^#else\n(.*?)^#endif", text, re.M | re.S)
+    if not m or len(OPQ_DEFS.findall(text)) != 4:
+        return None
+    return OPQ_DEFS.findall(m.group(1)), OPQ_DEFS.findall(m.group(2))
+
+
 class TestKH16Kernels(unittest.TestCase):
+    def test_rounding_barriers_dropped_in_fast_forms_only(self):
+        """The __h forms (KB_F16) take wgk_opq / wgk_opq4 as the identity; every other kernel keeps the opaque zero."""
+        with open(KCOMMON_HLSLI, encoding="utf-8") as f:
+            forms = opq_forms(f.read())
+        self.assertIsNotNone(forms)
+        self.assertEqual(forms[0], ["v", "v"])
+        self.assertEqual(forms[1], ["v ^ (wgk_zero() * 0x10001u)"] * 2)
+
+    def test_barrier_check_sees_an_ungated_identity(self):
+        """Negative control: an identity outside the KB_F16 branch, or an exact form without the xor, fails."""
+        with open(KCOMMON_HLSLI, encoding="utf-8") as f:
+            text = f.read()
+        ungated = re.sub(r"^#if defined\(KB_F16\) && KB_F16\n.*?^#else\n(.*?)^#endif\n", r"\1", text, flags=re.M | re.S)
+        self.assertIsNone(opq_forms(ungated))
+        no_xor = text.replace("v ^ (wgk_zero() * 0x10001u)", "v")
+        self.assertNotEqual(opq_forms(no_xor)[1], ["v ^ (wgk_zero() * 0x10001u)"] * 2)
+
     def test_classes_are_the_hip_default_without_merge_and_softmax(self):
         bits = class_bits()
         self.assertEqual(sorted(bits), sorted(H16_CLASSES))   # KBF_MERGE / KBF_SM have no FP16 form here
