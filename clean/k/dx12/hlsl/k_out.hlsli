@@ -80,7 +80,7 @@ uint kp_sub(uint a, uint b) { return kh2_u(kh2_h(a) - kh2_h(b)); }
 // run time (the same bits as the multiply: one rounding of the exact product, a zero product keeps its sign, NaN /
 // infinities / denormals as the multiply), unknown to the compiler: no fusion into a following add and no regrouping,
 // without the xor of the packed word (k_common.hlsli wgk_fm). Never directly into an FP16 -> FP32 conversion (kp_opq).
-half2 kp_nz2() { return kh2_h(0x80008000u ^ (ko_z * 0x10001u)); }
+half2 kp_nz2() { const half h = asfloat16((uint16_t)(0x8000u ^ ko_z)); return half2(h, h); }
 uint kp_mul(uint a, uint b) { return kh2_u(mad(kh2_h(a), kh2_h(b), kp_nz2())); }
 // product without the opaque, for products that feed only a multiply or a multiplicand (no add can absorb them; each use
 // checked in the ISA: the same v_mul_f16 / v_fma_f16 counts, no v_fma_mix*)
@@ -105,7 +105,7 @@ bool kf_finite(float x) { return (asuint(x) & 0x7f800000u) != 0x7f800000u; }   /
 int ki_min(int a, int b) { return a < b ? a : b; }
 int ki_max(int a, int b) { return a > b ? a : b; }
 int ko_clampi(int i, int n) { return ki_max(ki_min(i, n - 1), 0); }
-int kio_ceil16(int n) { return (n + 15) / 16 * 16; }
+int kio_ceil16(int n) { return (n + 15) & ~15; }
 // R(t): round half away from zero
 float kf_R(float t)
 {
@@ -334,12 +334,12 @@ float4 kio_texel(int x, int y)
     // input stage keeps: it reads RGB only.)
     return native_direct_color_tex.Load(int3((int)nd_rx + x, (int)nd_ry + y, 0));
 #else
-    const uint i = ((uint)y * (uint)f_cpitch + (uint)x) * 4u;
+    const uint ti = (uint)y * (uint)f_cpitch + (uint)x;
     [branch] if ((f_flags & KIO_C16) != 0) {
-        const uint2 h = wg_ld64(f_color, i * 2u);
+        const uint2 h = wg_mem.Load2(((f_color >> 3) + ti) << 3);
         return float4(wg_h2f_lo(h.x), wg_h2f_hi(h.x), wg_h2f_lo(h.y), wg_h2f_hi(h.y));
     }
-    return wg_ld4f(f_color, i * 4u);
+    return asfloat(wg_mem.Load4(((f_color >> 4) + ti) << 4));
 #endif
 }
 
@@ -377,7 +377,7 @@ void ko_motion(int x, int y, out float mvx, out float mvy)
         mvy = wg_h2f(wg_ld16(f_motion, i * 2u + 2u));
         return;
     }
-    const float2 m = asfloat(wg_ld64(f_motion, t * 8u));
+    const float2 m = asfloat(wg_mem.Load2(((f_motion >> 3) + t) << 3));
     mvx = m.x;
     mvy = m.y;
 #endif
@@ -542,6 +542,17 @@ float ko_cubic_unit(float Am1, float A0, float A1, float A2, KoAxis a)
     r = mad(lam * (a.c1 - a.beta), A0, r);
     r = mad(lam * (a.c2 - a.betap), A1, r);
     return mad(lam * a.c3, A2, r);
+}
+// ko_cubic for the column cubic of unit windows: its taps are row cubics of [0, 1) values, never -0, NaN or an FP32
+// denormal (checked over every reachable axis fraction ko_axis can form), so the plain clamp gives ko_sat's bits
+float ko_cubic_rsat(float Am1, float A0, float A1, float A2, KoAxis a)
+{
+    const float lam = 1.37f;
+    float r = mad(a.beta, A0, a.betap * A1);
+    r = mad(lam * a.c0, saturate(Am1), r);
+    r = mad(lam * (a.c1 - a.beta), saturate(A0), r);
+    r = mad(lam * (a.c2 - a.betap), saturate(A1), r);
+    return mad(lam * a.c3, saturate(A2), r);
 }
 // Correctly rounded reciprocal: one Newton step on v_rcp_f32 in [2^-32, 2^32] (HIP ko_rcp_refined, exhaustive GPU check),
 // the IEEE division elsewhere

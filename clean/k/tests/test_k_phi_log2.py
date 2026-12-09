@@ -11,7 +11,7 @@ import unittest
 
 
 K_ROOT = Path(__file__).resolve().parents[1]
-PROOF_INPUT_SHA256 = "4006deb20e730e6084c6ba42cc0014633b40ccfc3f3974526ad0400696aec176"
+PROOF_INPUT_SHA256 = "022d89c7299b5031ca2d271a82964ce489ee37fdb46a10335ce78370d52dd8dc"
 
 
 def proof_input_digest(source, shader):
