@@ -389,6 +389,46 @@ std::string stage_kernel_base(const KStageInfo& st, bool f16, bool has_y, int nw
 // is refused with k_fast=1 or k_fast_in=1), k_expo_rule (spec, the default: spec 42 draft 3 section 4, E_cur = the
 // game's exposure or 1, E_aux = the auto-exposure value; v051: opt-in, for A/B only, the 0.5.1 rule E_cur = E_aux =
 // the auto-exposure value when it runs).
+enum class FastStageKind { Fixed, Narrow, Wide };
+struct FastStage {
+  const char* name;
+  const char* kernel;
+  FastStageKind kind;
+  bool bias_plane;  // takes a FP32 bias plane (narrow_bias_) after its block parameters
+};
+
+constexpr FastStage kFastStages[] = {
+    {"e1", "k_stage2_e1", FastStageKind::Fixed, true},
+    {"e0", "k_stage2_e0", FastStageKind::Fixed, true},
+    {"d0", "k_stage2_d0_hp", FastStageKind::Fixed, true},
+    {"d1", "k_stage2_d1", FastStageKind::Narrow, true},
+    {"e2", "k_stage_e2", FastStageKind::Narrow, false},
+    {"d2", "k_stage_d2", FastStageKind::Narrow, false},
+    {"e3", "k_stagew2_e3", FastStageKind::Wide, false},
+    {"d3", "k_stagew2_d3", FastStageKind::Wide, false},
+};
+
+bool stage_list_has(const std::string& list, const char* stage) {
+  for (size_t a = 0; a < list.size();) {
+    size_t b = list.find(',', a);
+    if (b == std::string::npos) b = list.size();
+    if (list.compare(a, b - a, stage) == 0) return true;
+    a = b + 1;
+  }
+  return false;
+}
+
+bool k_h16_list_ok(const std::string& v) {
+  for (size_t a = 0; a <= v.size();) {
+    size_t b = v.find(',', a);
+    if (b == std::string::npos) b = v.size();
+    if (std::none_of(std::begin(kFastStages), std::end(kFastStages),
+                     [&](const FastStage& s) { return v.compare(a, b - a, s.name) == 0; }))
+      return false;
+    a = b + 1;
+  }
+  return true;
+}
 // whether key= appears in the runtime options or WG_RUNTIME_OPTIONS (also with an empty value)
 bool option_given(const WgRtConfig& c, const std::string& key) {
   const char* env = std::getenv("WG_RUNTIME_OPTIONS");
@@ -426,6 +466,17 @@ std::string join(const std::string& dir, const std::string& name) {
   if (dir.empty()) return name;
   const char last = dir.back();
   return last == '/' || last == '\\' ? dir + name : dir + "/" + name;
+}
+
+// The first sentence of the k_approx create note. fast names the Fast options in effect that are not close
+// approximations; with none, the note calls the selection a close approximation.
+std::string k_approx_lead(bool a1, bool a2, const std::string& fast) {
+  const std::string approx = std::string("k_approx=") + (a1 ? "a1" : "") + (a1 && a2 ? "," : "") + (a2 ? "a2" : "");
+  if (fast.empty())
+    return "model K: close approximation " + approx + " (opt-in faster approximation; the default is the standard path)";
+  return "model K: " + approx + ", Fast options on: " + fast +
+         "; they change the output beyond the close approximation (k_approx is opt-in and turns on k_h16 by default; "
+         "the other Fast options are opt-in; the default without it is the standard path)";
 }
 
 }  // namespace
@@ -534,7 +585,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // "a2": the output stage's divisions on v_rcp_f32 with one quotient correction and two reciprocals without their
   // Newton step (kernels k_out_color*__a2, k_out_pixel_c*__a2; clean/k/dx12/hlsl/k_out.hlsli KO_APPROX). A comma list
   // selects several. The native D3D12 device only (HIP and the hybrid device refuse); taking one adds a note of create
-  // (not bit-exact).
+  // (not bit-exact). Any k_approx also turns on the k_h16 default below.
   if (option_given(c, "k_approx")) {
     const std::string kapprox = option(c, "k_approx");
     if (kapprox.empty()) return fail("model K: k_approx is empty (a1, a2 or a1,a2)");
@@ -555,12 +606,41 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     if (approx_a2_ && fast_) return fail("model K: k_approx=a2 and k_fast=1 exclude each other");
     // a2 has forms of k_out_color and k_out_pixel_c only: the full head's k_out_pixel would stay exact
     if (approx_a2_ && !compact_head_) return fail("model K: k_approx=a2 needs the compact head (k_head=compact, the default)");
-    approx_note_ = std::string("model K: close approximation k_approx=") + (approx_a1_ ? "a1" : "") +
-                   (approx_a1_ && approx_a2_ ? "," : "") + (approx_a2_ ? "a2" : "") +
-                   " (opt-in faster approximation; the default is the standard path)" +
-                   (approx_a1_ ? std::string("; a1 applies to the tiled input stage, frames on the legacy input path "
-                                             "run the standard input stage")
-                               : std::string());
+    // the note's first sentence is put in front at the end of create, when the Fast options in effect are known
+    approx_note_ = approx_a1_ ? std::string("; a1 applies to the tiled input stage, frames on the legacy input path "
+                                            "run the standard input stage")
+                              : std::string();
+    // k_out (default off): the a5 form of the compact output kernel in place of the a2 form
+    const std::string kout = option(c, "k_out");
+    if (!kout.empty() && kout != "off") {
+      if (kout != "a5") {
+        approx_note_ += "; k_out ignored (off or a5)";
+      } else if (!approx_a2_) {
+        approx_note_ += "; k_out ignored (requires the a2 compact output path)";
+      } else {
+        out_variant_ = kout;
+        approx_note_ += "; k_out=a5 (opt-in output approximation)";
+      }
+    }
+    // k_h16 (default all eight stages; empty or none disables it): the stages whose stage kernel runs its
+    // FP16-accumulating __h form
+    h16_default_ = !option_given(c, "k_h16");
+    const std::string kh = h16_default_ ? "e1,e0,d0,d1,e2,d2,e3,d3" : option(c, "k_h16");
+    h16_asked_ = kh.empty() || kh == "none" || k_h16_list_ok(kh);
+    if (h16_asked_ && kh != "none") h16_ = kh;
+    if (!h16_asked_)
+      approx_note_ += "; k_h16 ignored (none or a comma list of the stages e1, e0, d0, d1, e2, d2, e3, d3)";
+  } else {
+    // The options that go with k_approx are not read without it: the exact path runs as before, and a value that asks
+    // for something is ignored with a note. Another device refuses it, as it refuses k_approx.
+    std::string unused;
+    for (const char* key : {"k_out", "k_h16"}) {
+      const std::string v = option(c, key);
+      if (v.empty() || v == "none" || v == "off") continue;
+      if (c.backend != 3) return fail(std::string("model K: ") + key + " runs on the native D3D12 device only");
+      unused += (unused.empty() ? "" : ", ") + std::string(key);
+    }
+    if (!unused.empty()) approx_note_ = "model K: " + unused + " ignored (read only with k_approx)";
   }
   const std::string krule = option(c, "k_expo_rule");
   if (!krule.empty() && krule != "spec" && krule != "v051")
@@ -619,8 +699,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   smx_test_ = option(c, "k_smx_test");
 #ifdef WG_DEV_DIAGNOSTICS
   if (!smx_test_.empty() && smx_test_ != "mix_fail" && smx_test_ != "both_fail" && smx_test_ != "rodd_unchecked" &&
-      smx_test_ != "split_fail" && smx_test_ != "report")
-    return fail("model K: k_smx_test must be mix_fail, both_fail, rodd_unchecked, split_fail or report");
+      smx_test_ != "mix_unchecked" && smx_test_ != "split_fail" && smx_test_ != "report")
+    return fail("model K: k_smx_test must be mix_fail, both_fail, mix_unchecked, rodd_unchecked, split_fail or report");
 #else
   if (!smx_test_.empty()) return fail("model K: k_smx_test is a test hook of developer builds only");
 #endif
@@ -649,6 +729,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // the game keeps its own upscaler: there is no HIP route in a game).
   if (c.backend == 3) {
     if (!options_ok_direct()) return false;
+    h16_resolve();  // k_h16: only the stages whose __h port this build has (before the mandatory list below)
     const std::string missing = d3d12_missing();
     if (!missing.empty()) return fail("model K: the D3D12 build has no port of " + missing);
   }
@@ -703,6 +784,12 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (!dev_->require_d3d12_port(kernel, st.head ? "s184:p19.b32,p,p,p" : "s184:p19.b32,p")) return dfail();
       if (c.backend == 3 && std::strcmp(name, "d1") == 0 &&
           !dev_->require_d3d12_port(kernel + "__rodd", "s184:p19.b32,p")) return dfail();
+      // k_h16: the stage's __h ports take the twin's arguments
+      if (h16_on(name)) {
+        const char* sig = st.head ? "s184:p19.b32,p,p,p" : "s184:p19.b32,p";
+        if (!dev_->require_d3d12_port(kernel + "__h", sig)) return dfail();
+        if (std::strcmp(name, "d1") == 0 && !dev_->require_d3d12_port(kernel + "__rodd__h", sig)) return dfail();
+      }
       const auto& weight = blobs_.at(name);
       std::vector<uint8_t> compact;
       if (st.head) {
@@ -715,6 +802,12 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       DevPtr& plane = narrow_bias_[name];
       if (!alloc(&plane, bytes) || !dev_->upload(plane, bias.data(), bytes)) return false;
     }
+  }
+  for (const FastStage& s : kFastStages) {
+    if (s.bias_plane || !h16_on(s.name)) continue;  // the stages without a bias plane (the others: above)
+    const std::string k = s.kernel;
+    if (!dev_->require_d3d12_port(k + "__h", "s184:p19.b32") ||
+        !dev_->require_d3d12_port(k + "__rodd__h", "s184:p19.b32")) return dfail();
   }
   for (auto& kv : f8data_) {  // network=fused8: the FP8 weights and FP32 biases; device pointers into KF8Params
     DevPtr p;
@@ -782,9 +875,41 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // the native device prepares (loads, verifies and compiles) every kernel this context can select now: a missing or
   // corrupt shader fails create here, not at the first frame
   if (c.backend == 3) {
-    for (const std::string& k : d3d12_kernels())
-      if (!dev_->prepare(k)) return dfail();
+    std::vector<std::string> kernels_after_h16_drop;
+    for (const std::string& k : d3d12_kernels()) {
+      if (!kernels_after_h16_drop.empty() &&
+          std::find(kernels_after_h16_drop.begin(), kernels_after_h16_drop.end(), k) == kernels_after_h16_drop.end())
+        continue;
+      if (dev_->prepare(k)) continue;
+      // Default k_h16 (not given) is an optimisation: if a driver refuses one of its __h pipelines, drop that
+      // stage back to its standard kernel instead of failing create.
+      const FastStage* refused = nullptr;
+      if (h16_default_) {
+        for (const FastStage& s : kFastStages) {
+          const std::string base = s.kernel;
+          if (k == base + "__h" || (s.kind != FastStageKind::Fixed && k == base + "__rodd__h")) {
+            refused = &s;
+            break;
+          }
+        }
+      }
+      if (refused) {
+        if (h16_on(refused->name)) {
+          h16_drop(refused->name);
+          h16_left_ += std::string("; ") + refused->name + " runs the standard kernel (" + k + " refused)";
+          notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: ") + k + " refused (" + dev_->err() +
+                    "); stage " + refused->name + " runs the standard kernel";
+        }
+        if (!h16_on(refused->name)) kernels_after_h16_drop = d3d12_kernels();
+        continue;
+      }
+      return dfail();
+    }
     prepared_ = true;
+    // Pipeline refusals can change which stages keep their __h form.
+    if (h16_asked_)
+      approx_note_ += std::string("; k_h16=") + (h16_.empty() ? "none" : h16_) +
+                      " (FP16-accumulating network stages, with k_approx)" + h16_left_;
   }
   // the create-time self-check. A split stage m (k_split=m) that fails it is not a refusal: stage m takes the one launch
   // (k_split=off's path: the same bytes, the same reference hashes), the self-check runs again on that path, and create
@@ -807,6 +932,10 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
               std::string("model K: the create-time self-check failed on the split form of stage m (") + split_why +
               "); stage m takes the one launch (k_stagew4_m), output unchanged";
     err_.clear();
+  }
+  if (approx_a1_ || approx_a2_) {
+    const std::string fast = h16_.empty() ? "" : "k_h16";
+    approx_note_ = k_approx_lead(approx_a1_, approx_a2_, fast) + approx_note_;
   }
   if (!approx_note_.empty()) notes_ += (notes_.empty() ? "" : "\n") + approx_note_;
   return true;
@@ -1029,10 +1158,11 @@ bool KRuntime::smx_select(int backend, const std::string& hook) {
   }
   if (hook == "split_fail" && split_m_)  // test hook: the split form of stage m counts as failed (create's fallback)
     return fail("model K: test hook: the split self-check of stage m failed (k_smx_test=split_fail)");
-  if (hook == "rodd_unchecked") {
-    smx_rodd_ = true;
-    smx_note_ = " smx=rodd(unchecked)";
-    add_note("model K: test hook: the round-to-odd softmax ports without the create-time check");
+  if (hook == "mix_unchecked" || hook == "rodd_unchecked") {
+    smx_rodd_ = hook == "rodd_unchecked";
+    smx_note_ = smx_rodd_ ? " smx=rodd(unchecked)" : " smx=mix(unchecked)";
+    add_note(smx_rodd_ ? "model K: test hook: the round-to-odd softmax ports without the create-time check"
+                       : "model K: test hook: the mix softmax ports without the create-time check");
     return true;
   }
   int bad[2] = {0, 0};
@@ -1086,7 +1216,60 @@ bool KRuntime::smx_select(int backend, const std::string& hook) {
 std::string KRuntime::stage_kernel(const std::string& k, const char* stage) const {
   // e0, e1 and d0 mix with fixed weights (no softmax): no __rodd form
   const bool softmax = std::strcmp(stage, "e0") != 0 && std::strcmp(stage, "e1") != 0 && std::strcmp(stage, "d0") != 0;
-  return smx_rodd_ && softmax ? k + "__rodd" : k;
+  const std::string kernel = smx_rodd_ && softmax ? k + "__rodd" : k;
+  if (!h16_on(stage)) return kernel;
+  // k_h16 (Fast): the stage's __h form
+  return kernel + "__h";
+}
+
+// k_h16 on the native D3D12 device: the effective stage list. A stage keeps its __h kernel only where this build's manifest
+// has it (a shader set from before the __h ports is not an error: the stage runs the standard kernel, said in a note); d0 has
+// a compact-head form only (k_head=full keeps d0 on k_stage2_d0_hidden). The note names the effective list.
+void KRuntime::h16_resolve() {
+  if (h16_.empty()) return;
+  const std::map<std::string, std::string> co = d3d12_manifest();
+  const auto has = [&](const std::string& k, const char* module = "k_block.co") {
+    const auto it = co.find(k);
+    return it != co.end() && it->second == module;
+  };
+  const auto missing_port = [&](const FastStage& s, const char* suffix) -> std::string {
+    const char* module = s.kind == FastStageKind::Wide ? "k_block_wide.co" : "k_block.co";
+    const std::string k = s.kernel;
+    if (!has(k + suffix, module)) return k + suffix;
+    if (s.kind != FastStageKind::Fixed && !has(k + "__rodd" + suffix, module)) return k + "__rodd" + suffix;
+    return {};
+  };
+  const std::string given = h16_;
+  std::string& left = h16_left_;
+  h16_.clear();
+  for (const FastStage& stage : kFastStages) {
+    const std::string s = stage.name;
+    if (!stage_list_has(given, stage.name)) continue;
+    if (s == "d0" && !compact_head_) {
+      left += "; d0 runs the standard kernel (d0's __h form needs the compact head, k_head=compact)";
+      continue;
+    } else {
+      const std::string missing = missing_port(stage, "__h");
+      if (!missing.empty()) {
+        left += "; " + s + " runs the standard kernel (no " + missing + " in this build)";
+        continue;
+      }
+    }
+    h16_ += (h16_.empty() ? "" : ",") + s;
+  }
+}
+
+void KRuntime::h16_drop(const char* stage) {
+  std::string kept;
+  for (const FastStage& s : kFastStages) {
+    if (std::strcmp(s.name, stage) == 0) continue;
+    if (h16_on(s.name)) kept += (kept.empty() ? "" : ",") + std::string(s.name);
+  }
+  h16_ = kept;
+}
+
+bool KRuntime::h16_on(const char* stage) const {
+  return stage_list_has(h16_, stage);
 }
 
 bool KRuntime::launch(const char* kernel, unsigned grid, unsigned block, void* a0, void* a1, void* a2, void* a3,
@@ -1207,6 +1390,7 @@ bool KRuntime::network(int f, const std::function<bool(const char*)>& after) {
       const char* k0 = compact_head_ ? (f16_ ? "k_stage2h_d0_hp" : "k_stage2_d0_hp")
                                      : (f16_ ? "k_stage2h_d0_hidden" : "k_stage2_d0_hidden");
       if (compact_head_ && !f16_ && d0_compact_head_) {
+        if (h16_on("d0")) k0 = "k_stage2_d0_hp__h";  // k_h16 (Fast): the compact head stage's FP16-accumulating form
         if (!launch(k0, grid, kThreads, &p, &hidden, &narrow_bias_.at(st.name), &d0_compact_head_)) return false;
       } else if (!launch(k0, grid, kThreads, &p, &hidden)) {
         return false;
@@ -1432,8 +1616,10 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
     }
     if (native_direct_ && io_kernel) kname_buf += "_direct";
     if (approx_a1_ && kname_buf.rfind("kx/k_in_tiled", 0) == 0) kname_buf += "__a1";
-    if (approx_a2_ && (kname_buf.rfind("k_out_color", 0) == 0 || kname_buf.rfind("k_out_pixel_c", 0) == 0))
-      kname_buf += "__a2";
+    if (approx_a2_) {
+      if (kname_buf.rfind("k_out_color", 0) == 0) kname_buf += "__a2";
+      else if (kname_buf.rfind("k_out_pixel_c", 0) == 0) kname_buf += approx_out_pixel_suffix();
+    }
     return kname_buf.c_str();
   };
   // backend 1 (the host emulator) has no tiled input kernels; HIP (0) and the D3D12 devices (2 hybrid, 3 native) do
@@ -1606,6 +1792,10 @@ bool KRuntime::options_ok_direct() {
   return true;
 }
 
+std::string KRuntime::approx_out_pixel_suffix() const {
+  return out_variant_.empty() ? "__a2" : "__" + out_variant_;
+}
+
 std::vector<std::string> KRuntime::d3d12_kernels() const {
   const std::string d = native_direct_ ? "_direct" : "";
   std::vector<std::string> v;
@@ -1621,7 +1811,7 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
   }
   if (approx_a2_) {  // k_approx=a2 (opt-in)
     v.push_back("k_out_color" + d + "__a2");
-    if (compact_head_) v.push_back("k_out_pixel_c" + d + "__a2");
+    if (compact_head_) v.push_back("k_out_pixel_c" + d + approx_out_pixel_suffix());
   }
   // the legacy input kernels: a render size above 0.68 x the output (up to 1.0, native AA / DLAA), a jitter outside
   // [-0.5, 0.5], or input_tiled=0 (k_in_reset reads buffers only: no direct form)
@@ -1641,6 +1831,12 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
       else if (ng) k = "k_stagew" + std::to_string(ng) + "_" + n;
       else k = (n == "e0" || n == "e1" || n == "d1" ? "k_stage2_" : "k_stage_") + n;
       if (std::find(v.begin(), v.end(), k) == v.end()) v.push_back(k);
+      // k_h16 (Fast): the stage's __h kernels (and __rodd twins for softmax stages)
+      if (h16_on(st.name)) {
+        const auto add = [&](const std::string& x) { if (std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x); };
+        add(k + "__h");
+        if (!st.fixed) add(k + "__rodd__h");
+      }
       // the round-to-odd form the create-time self-check can select (KRuntime::smx_select)
       if (!st.head && n != "e0" && n != "e1" && std::find(v.begin(), v.end(), k + "__rodd") == v.end())
         v.push_back(k + "__rodd");
@@ -1657,20 +1853,30 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
   return v;
 }
 
-std::string KRuntime::d3d12_missing() const {
+// <build>/dx12/manifest.json: port name -> the code object it stands for (empty when the file is missing or unreadable;
+// *ok says which)
+std::map<std::string, std::string> KRuntime::d3d12_manifest(bool* ok) const {
   const std::string path = join(build_dir_, "dx12/manifest.json");
   std::vector<char> bytes;
   wgc::Json m;
   std::string jerr;
-  if (!wg_read_file(path, &bytes) || !wgc::parse_json(std::string(bytes.begin(), bytes.end()), m, jerr))
-    return "any kernel (" + path + " missing or unreadable)";
-  std::map<std::string, std::string> co;  // port name -> the code object it stands for
+  std::map<std::string, std::string> co;
+  const bool read = wg_read_file(path, &bytes) && wgc::parse_json(std::string(bytes.begin(), bytes.end()), m, jerr);
+  if (ok) *ok = read;
+  if (!read) return co;
   if (const auto* ks = m.find("kernels"); ks && ks->is_array())
     for (const auto& k : ks->items) {
       const auto* n = k.find("name");
       const auto* c = k.find("co");
       if (n && n->is_string() && c && c->is_string()) co[n->text] = c->text;
     }
+  return co;
+}
+
+std::string KRuntime::d3d12_missing() const {
+  bool read = false;
+  const std::map<std::string, std::string> co = d3d12_manifest(&read);  // port name -> the code object it stands for
+  if (!read) return "any kernel (" + join(build_dir_, "dx12/manifest.json") + " missing or unreadable)";
   std::string missing;
   for (const std::string& k : d3d12_kernels()) {
     auto it = co.find(k);
@@ -1716,7 +1922,8 @@ const char* KRuntime::kernels() {
                   " legacy_color_launches=" + std::to_string(legacy_color_launches_) +
                   " legacy_base_launches=" + std::to_string(legacy_base_launches_) +
                   (fast_ ? " k_fast=1" : "") + (expo_v051_ ? " k_expo_rule=v051" : "") +
-                  smx_note_ + (split_m_ ? " split=m" : "") + approx_tag() + " hidden=fused_d0" + std::string(" head=") +
+                  smx_note_ + (split_m_ ? " split=m" : "") + approx_tag() +
+                  (h16_asked_ ? std::string(" k_h16=") + (h16_.empty() ? "none" : h16_) : std::string()) + " hidden=fused_d0" + std::string(" head=") +
                   (compact_head_ ? "compact" : "full") +
                   " base=" + std::to_string(Bw_) + "x" + std::to_string(Bh_) +
                   " hdr=" + (hdr_ ? "1" : "0") + " mv=render" +
