@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Model K block of spec 41 with its fused stage neighbours, for the D3D12 ports: the HLSL counterpart of the k_block
-// template of clean/k/kernels/k_block.hip (WrongGPU's own code), FP32 accumulation only (template parameter F16 = 0:
-// the network's default exact path; the FP16-accumulating k_stageh_* / k_stage2h_* forms and the FP8 forms are not
-// ported). Steps, layouts and orders are those of k_block.hip (read its header comment): one 128-lane workgroup (4 waves)
+// template of clean/k/kernels/k_block.hip (WrongGPU's own code), FP32 accumulation (template parameter F16 = 0: the
+// network's default exact path) and, for the Fast __h kernels only, the FP16-accumulating classes of KB_F16 below (HIP's
+// k_stageh_* / k_stage2h_*); the FP8 forms are not ported). Steps, layouts and orders are those of k_block.hip (read its header comment): one 128-lane workgroup (4 waves)
 // per G windows of 8x8 tokens; wave w owns window-local tokens 16 w .. 16 w + 15 as the WMMA columns; lane l holds
 // token 16 w + l % 16 and channels 16 kt + 8 (l / 16) + 0..7 of it in every fragment.
 //
@@ -51,6 +51,89 @@
 #define KB_CLAMP8W wgk_clamp8c
 #define KB_MAXC8W wgk_maxc8
 #define KB_ACT8W wgk_act8
+#endif
+
+// KB_F16 (the Fast stage forms *__h, runtime option k_h16; 0 = the exact kernels): a mask of the product classes that
+// accumulate in FP16 (wgk_mma16) instead of FP32, HIP's template parameter F16 of k_block (KF_* of
+// clean/k/kernels/k_common.h, network=fused16). Such a class starts from its FP16 bias fragment (loaded as FP16 even
+// where the exact kernel reads the FP32 bias plane, so no conversion is added; only the compact head's rows exist in the
+// plane alone and are rounded back, exactly) and its result feeds the next step without a conversion. The merge (KF_MERGE)
+// and the FP16 softmax weights (KF_SM) have no FP16 form here: the merge keeps FP32 as in HIP's default mask.
+#ifndef KB_F16
+#define KB_F16 0
+#endif
+#define KBF_IN 1
+#define KBF_QKV 2
+#define KBF_SC 4
+#define KBF_Z 8
+#define KBF_WO 16
+#define KBF_W1 32
+#define KBF_W2 64
+#define KBF_HEAD 512
+#if KB_F16 & ~(KBF_IN | KBF_QKV | KBF_SC | KBF_Z | KBF_WO | KBF_W1 | KBF_W2 | KBF_HEAD)
+#error "KB_F16: only the classes IN, QKV, SC, Z, WO, W1, W2 and HEAD have an FP16-accumulating form (k_block.hlsli)"
+#endif
+// Per class h = 0 (FP32) or 1 (FP16): the accumulator type, the start from an FP16 / FP32 bias, zero, the product, the
+// FP16 result. With KB_F16 = 0 every use expands to the exact kernels' own expressions.
+#define KB_CAT_(a, b) a##b
+#define KB_CAT(a, b) KB_CAT_(a, b)
+#define KB_ACC_0 v8f
+#define KB_ACC_1 uint4
+#define KB_S16_0(b) wgk_widen8(b)
+#define KB_S16_1(b) (b)
+#define KB_S32_0(b) (b)
+#define KB_S32_1(b) wgk_round8(b)
+#define KB_ZERO_0 wgk_zero8f()
+#define KB_ZERO_1 wgk_zero8()
+#define KB_MMA_0 wgk_mma
+#define KB_MMA_1 wgk_mma16
+#define KB_OUT_0(c) wgk_round8(c)
+#define KB_OUT_1(c) (c)
+#define KB_ACC(h) KB_CAT(KB_ACC_, h)
+#define KB_S16(h, b) KB_CAT(KB_S16_, h)(b)
+#define KB_S32(h, b) KB_CAT(KB_S32_, h)(b)
+#define KB_ZERO(h) KB_CAT(KB_ZERO_, h)
+#define KB_MMA(h, a, b, c) KB_CAT(KB_MMA_, h)(a, b, c)
+#define KB_OUT(h, c) KB_CAT(KB_OUT_, h)(c)
+#if KB_F16 & KBF_IN
+#define KB_H_IN 1
+#else
+#define KB_H_IN 0
+#endif
+#if KB_F16 & KBF_QKV
+#define KB_H_QKV 1
+#else
+#define KB_H_QKV 0
+#endif
+#if KB_F16 & KBF_SC
+#define KB_H_SC 1
+#else
+#define KB_H_SC 0
+#endif
+#if KB_F16 & KBF_Z
+#define KB_H_Z 1
+#else
+#define KB_H_Z 0
+#endif
+#if KB_F16 & KBF_WO
+#define KB_H_WO 1
+#else
+#define KB_H_WO 0
+#endif
+#if KB_F16 & KBF_W1
+#define KB_H_W1 1
+#else
+#define KB_H_W1 0
+#endif
+#if KB_F16 & KBF_W2
+#define KB_H_W2 1
+#else
+#define KB_H_W2 0
+#endif
+#if KB_F16 & KBF_HEAD
+#define KB_H_HEAD 1
+#else
+#define KB_H_HEAD 0
 #endif
 
 #define KMIX_FIXED 0
@@ -268,7 +351,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
     uint4 n[G][C / 16];
     if (IN == KIN_EMBED) {  // e(t) = max(f16(We in(t) + be), 0) of the mirrored member
         uint4 inp[G], ea[C / 16];
-#if KB_BIAS32
+#if KB_BIAS32 && !KB_H_IN
         v8f eb[C / 16];
 #else
         uint4 eb[C / 16];
@@ -280,20 +363,20 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #else
             ea[o0] = wgk_ld8(P_wa, (uint)(o0 * 256) + lane * 8u);
 #endif
-#if KB_BIAS32
+#if KB_BIAS32 && !KB_H_IN
             eb[o0] = kb_bias32(kb_b32base, OFF_BA + 16 * o0);
 #else
             eb[o0] = wgk_ld8(P_ba, (uint)(16 * o0 + 8 * hh));
 #endif
         }
         [unroll] for (int ot = 0; ot < KT; ++ot) {
-#if KB_BIAS32
-            const v8f b0 = eb[ot];
+#if KB_BIAS32 && !KB_H_IN
+            const KB_ACC(KB_H_IN) b0 = KB_S32(KB_H_IN, eb[ot]);
 #else
-            const v8f b0 = wgk_widen8(eb[ot]);
+            const KB_ACC(KB_H_IN) b0 = KB_S16(KB_H_IN, eb[ot]);
 #endif
             [unroll] for (int g = 0; g < G; ++g) {
-                n[g][ot] = KB_MAXC8W(wgk_round8(wgk_mma(ea[ot], inp[g], b0)), 0u);
+                n[g][ot] = KB_MAXC8W(KB_OUT(KB_H_IN, KB_MMA(KB_H_IN, ea[ot], inp[g], b0)), 0u);
                 kb_stl(xl[g] + (uint)(16 * ot), n[g][ot]);
             }
         }
@@ -309,7 +392,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
         }
         [loop] for (int tt = (int)wave; tt < TOT; tt += 4) {  // output tile tt of 4C: sub-position s, channels c0 ..
             uint4 wt[CIN / 16];
-#if KB_BIAS32
+#if KB_BIAS32 && !KB_H_IN
             const v8f b0 = kb_bias32(kb_b32base, OFF_BA + 16 * tt);
 #else
             const uint4 bb = wgk_ld8(P_ba, (uint)(16 * tt + 8 * hh));
@@ -319,17 +402,17 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #else
             [unroll] for (int k1 = 0; k1 < KTI; ++k1) wt[k1] = wgk_ld8(P_wa, (uint)((tt * KTI + k1) * 256) + lane * 8u);
 #endif
-            v8f e[G];
-#if !KB_BIAS32
-            const v8f b0 = wgk_widen8(bb);
+            KB_ACC(KB_H_IN) e[G];
+#if !(KB_BIAS32 && !KB_H_IN)
+            const KB_ACC(KB_H_IN) b0 = KB_S16(KB_H_IN, bb);
 #endif
             [unroll] for (int g = 0; g < G; ++g) e[g] = b0;
             [unroll] for (int kt = 0; kt < KTI; ++kt)
-                [unroll] for (int g = 0; g < G; ++g) e[g] = wgk_mma(wt[kt], yb[g][kt], e[g]);
+                [unroll] for (int g = 0; g < G; ++g) e[g] = KB_MMA(KB_H_IN, wt[kt], yb[g][kt], e[g]);
             const int s = (16 * tt) / C, c0 = 16 * tt - s * C;
             const int ft = (2 * jr + (s >> 1)) * 8 + 2 * jc + (s & 1);  // the window member this sub-position feeds
             [unroll] for (int g = 0; g < G; ++g)
-                kb_stl(lds_x + (uint)(g * XH + ft * C + c0 + 8 * hh), wgk_round8(e[g]));
+                kb_stl(lds_x + (uint)(g * XH + ft * C + c0 + 8 * hh), KB_OUT(KB_H_IN, e[g]));
         }
         wg_barrier_lds();
         [unroll] for (int g = 0; g < G; ++g) {
@@ -373,17 +456,17 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
     }
 
     // 2. token mixing, head by head; y accumulates the output projection
-    v8f yacc[G][C / 16];
+    KB_ACC(KB_H_WO) yacc[G][C / 16];
     {
-#if !KB_BIAS32
+#if !(KB_BIAS32 && !KB_H_WO)
         uint4 bo[C / 16];
         [unroll] for (int o1 = 0; o1 < KT; ++o1) bo[o1] = wgk_ld8(P_bo, (uint)(16 * o1 + 8 * hh));
 #endif
         [unroll] for (int ot = 0; ot < KT; ++ot) {
-#if KB_BIAS32
+#if KB_BIAS32 && !KB_H_WO
             const v8f b0 = kb_bias32(kb_b32base, OFF_BO + 16 * ot);
 #else
-            const v8f b0 = wgk_widen8(bo[ot]);
+            const KB_ACC(KB_H_WO) b0 = KB_S16(KB_H_WO, bo[ot]);
 #endif
             [unroll] for (int g = 0; g < G; ++g) yacc[g][ot] = b0;
         }
@@ -421,17 +504,17 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
                     wk[k3] = wgk_ld8(P_wqkv, wh + (uint)((1 * 2 * KT + ct * KT + k3) * 256));
 #endif
                 }
-                v8f aq[G], ak[G];
-                [unroll] for (int g = 0; g < G; ++g) { aq[g] = wgk_zero8f(); ak[g] = wgk_zero8f(); }
+                KB_ACC(KB_H_QKV) aq[G], ak[G];
+                [unroll] for (int g = 0; g < G; ++g) { aq[g] = KB_ZERO(KB_H_QKV); ak[g] = KB_ZERO(KB_H_QKV); }
                 [unroll] for (int kt = 0; kt < KT; ++kt)
                     [unroll] for (int g = 0; g < G; ++g) {
-                        aq[g] = wgk_mma(wq[kt], n[g][kt], aq[g]);
-                        ak[g] = wgk_mma(wk[kt], n[g][kt], ak[g]);
+                        aq[g] = KB_MMA(KB_H_QKV, wq[kt], n[g][kt], aq[g]);
+                        ak[g] = KB_MMA(KB_H_QKV, wk[kt], n[g][kt], ak[g]);
                     }
                 if (NB == 1 && ct == 0 && hd > 0) wg_barrier_lds();  // every wave has read the previous head's K / VT
                 [unroll] for (int g = 0; g < G; ++g) {
-                    q[g][ct] = wgk_round8(aq[g]);
-                    kb_stl(kv + (uint)g * KVW + (uint)((2 * (int)wave + ct) * KB_FRAG), wgk_round8(ak[g]));  // K tile
+                    q[g][ct] = KB_OUT(KB_H_QKV, aq[g]);
+                    kb_stl(kv + (uint)g * KVW + (uint)((2 * (int)wave + ct) * KB_FRAG), KB_OUT(KB_H_QKV, ak[g]));  // K tile
                 }
             }
             // v^T: rows = channels 16 ct + lane % 16 (B columns), elements = tokens 16 wave + 8 hh + 0..7
@@ -442,13 +525,13 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #else
                 wv[k4] = wgk_ld8(P_wqkv, wh + (uint)(((QKV - 1) * 2 * KT + ct * KT + k4) * 256));
 #endif
-            v8f av[G];
-            [unroll] for (int g = 0; g < G; ++g) av[g] = wgk_zero8f();
+            KB_ACC(KB_H_QKV) av[G];
+            [unroll] for (int g = 0; g < G; ++g) av[g] = KB_ZERO(KB_H_QKV);
             [unroll] for (int kt = 0; kt < KT; ++kt)
-                [unroll] for (int g = 0; g < G; ++g) av[g] = wgk_mma(n[g][kt], wv[kt], av[g]);
+                [unroll] for (int g = 0; g < G; ++g) av[g] = KB_MMA(KB_H_QKV, n[g][kt], wv[kt], av[g]);
             if (NB == 1 && MIX == KMIX_FIXED && ct == 0 && hd > 0) wg_barrier_lds();
             [unroll] for (int g = 0; g < G; ++g)
-                kb_stl(kv + (uint)g * KVW + (uint)(KH + (4 * ct + (int)wave) * KB_FRAG), wgk_round8(av[g]));  // VT
+                kb_stl(kv + (uint)g * KVW + (uint)(KH + (4 * ct + (int)wave) * KB_FRAG), KB_OUT(KB_H_QKV, av[g]));  // VT
         }
         wg_barrier_lds();
 
@@ -483,12 +566,12 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
                 uint4 gg[4];
                 [unroll] for (int st = 0; st < 4; ++st) {
 #if KB_BIAS32
-                    v8f sc = kb_bias32(bias32, smx_row + (uint)(16 * st));
+                    KB_ACC(KB_H_SC) sc = KB_S32(KB_H_SC, kb_bias32(bias32, smx_row + (uint)(16 * st)));
 #else
-                    v8f sc = wgk_widen8(mx[st]);  // + B[h][t][s]
+                    KB_ACC(KB_H_SC) sc = KB_S16(KB_H_SC, mx[st]);  // + B[h][t][s]
 #endif
-                    [unroll] for (int ct = 0; ct < 2; ++ct) sc = wgk_mma(kf[2 * st + ct], q[g][ct], sc);
-                    const uint4 u = KB_CLAMP8W(wgk_round8(sc), WGK_SOFTMAX_C | 0x8000u, WGK_SOFTMAX_C);
+                    [unroll] for (int ct = 0; ct < 2; ++ct) sc = KB_MMA(KB_H_SC, kf[2 * st + ct], q[g][ct], sc);
+                    const uint4 u = KB_CLAMP8W(KB_OUT(KB_H_SC, sc), WGK_SOFTMAX_C | 0x8000u, WGK_SOFTMAX_C);
                     const uint4 u2 = wgk_mul8(u, u);
                     const uint4 k2 = wgk_mul8(wgk_splat8h(WGK_SOFTMAX_KAPPA), u2);
                     const uint4 o = KB_SUB8S(wgk_splat8h(WGK_H_ONE), k2);
@@ -503,9 +586,9 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
             [unroll] for (int ct = 0; ct < 2; ++ct) {
                 if (KB_GRPLATE)
                     [unroll] for (int f2 = 0; f2 < 4; ++f2) vf[4 * ct + f2] = kb_ldl(lv + (uint)((4 * ct + f2) * KB_FRAG));
-                v8f az = wgk_zero8f();
-                [unroll] for (int st = 0; st < 4; ++st) az = wgk_mma(vf[4 * ct + st], pa[st], az);
-                z[g][ct] = wgk_round8(az);
+                KB_ACC(KB_H_Z) az = KB_ZERO(KB_H_Z);
+                [unroll] for (int st = 0; st < 4; ++st) az = KB_MMA(KB_H_Z, vf[4 * ct + st], pa[st], az);
+                z[g][ct] = KB_OUT(KB_H_Z, az);
             }
         }
         // the output projection: each Wo tile once for the G windows (KB_GRPLATE: one channel tile's Wo tiles at a time)
@@ -527,7 +610,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
                     wo[ct][o2] = wgk_ld8(P_wo, (uint)((o2 * DT + 2 * hd + ct) * 256) + lane * 8u);
 #endif
             [unroll] for (int ot = 0; ot < KT; ++ot)
-                [unroll] for (int g = 0; g < G; ++g) yacc[g][ot] = wgk_mma(wo[ct][ot], z[g][ct], yacc[g][ot]);
+                [unroll] for (int g = 0; g < G; ++g) yacc[g][ot] = KB_MMA(KB_H_WO, wo[ct][ot], z[g][ct], yacc[g][ot]);
         }
     }
 
@@ -548,7 +631,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
         [unroll] for (int kt = 0; kt < KT; ++kt)
             [unroll] for (int g = 0; g < G; ++g) {
                 const uint4 xv = XG ? (real[g] ? xin[g][kt] : wgk_zero8()) : xin[g][kt];
-                x1[g][kt] = wgk_add8(xv, wgk_round8(yacc[g][kt]));
+                x1[g][kt] = wgk_add8(xv, KB_OUT(KB_H_WO, yacc[g][kt]));
                 a[g][kt] = KB_MUL8W(x1[g][kt], g2v[kt]);
             }
     }
@@ -566,24 +649,24 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
     }
 
     // 4. MLP: per hidden tile p = f16(W1 a + b1), h = act(p), acc += W2 h (FP32, started from b2)
-    v8f acc[G][C / 16];
+    KB_ACC(KB_H_W2) acc[G][C / 16];
     {
-#if !KB_BIAS32
+#if !(KB_BIAS32 && !KB_H_W2)
         uint4 b2v[C / 16];
         [unroll] for (int o3 = 0; o3 < KT; ++o3) b2v[o3] = wgk_ld8(P_b2, (uint)(16 * o3 + 8 * hh));
 #endif
         [unroll] for (int ot = 0; ot < KT; ++ot) {
-#if KB_BIAS32
+#if KB_BIAS32 && !KB_H_W2
             const v8f b0 = kb_bias32(kb_b32base, OFF_B2 + 16 * ot);
 #else
-            const v8f b0 = wgk_widen8(b2v[ot]);
+            const KB_ACC(KB_H_W2) b0 = KB_S16(KB_H_W2, b2v[ot]);
 #endif
             [unroll] for (int g = 0; g < G; ++g) acc[g][ot] = b0;
         }
     }
     [loop] for (int ht = 0; ht < HT; ++ht) {
         uint4 w1t[C / 16], w2t[C / 16];
-#if KB_BIAS32
+#if KB_BIAS32 && !KB_H_W1
         const v8f b0 = kb_bias32(kb_b32base, OFF_B1 + 16 * ht);
 #else
         const uint4 b1v = wgk_ld8(P_b1, (uint)(16 * ht + 8 * hh));
@@ -602,15 +685,15 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #else
             [unroll] for (int o4 = 0; o4 < KT; ++o4) w2t[o4] = wgk_ld8(P_w2, (uint)((ht * KT + o4) * 256) + lane * 8u);
 #endif
-        v8f p[G];
-#if !KB_BIAS32
-        const v8f b0 = wgk_widen8(b1v);
+        KB_ACC(KB_H_W1) p[G];
+#if !(KB_BIAS32 && !KB_H_W1)
+        const KB_ACC(KB_H_W1) b0 = KB_S16(KB_H_W1, b1v);
 #endif
         [unroll] for (int g = 0; g < G; ++g) p[g] = b0;
         [unroll] for (int kt = 0; kt < KT; ++kt)
-            [unroll] for (int g = 0; g < G; ++g) p[g] = wgk_mma(w1t[kt], a[g][kt], p[g]);
+            [unroll] for (int g = 0; g < G; ++g) p[g] = KB_MMA(KB_H_W1, w1t[kt], a[g][kt], p[g]);
         uint4 hv[G];
-        [unroll] for (int g = 0; g < G; ++g) hv[g] = KB_ACT8W(wgk_round8(p[g]));
+        [unroll] for (int g = 0; g < G; ++g) hv[g] = KB_ACT8W(KB_OUT(KB_H_W1, p[g]));
         if (KB_W2LATE)   // W2's tiles just before their multiplies (fewer live registers across the first GEMM)
 #if KB_BASE_FORM
             [unroll] for (int o4 = 0; o4 < KT; ++o4) w2t[o4] = kb_weight128(wb_w2, (uint)((ht * KT + o4) * 512));
@@ -618,7 +701,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
             [unroll] for (int o4 = 0; o4 < KT; ++o4) w2t[o4] = wgk_ld8(P_w2, (uint)((ht * KT + o4) * 256) + lane * 8u);
 #endif
         [unroll] for (int ot = 0; ot < KT; ++ot)
-            [unroll] for (int g = 0; g < G; ++g) acc[g][ot] = wgk_mma(w2t[ot], hv[g], acc[g][ot]);
+            [unroll] for (int g = 0; g < G; ++g) acc[g][ot] = KB_MMA(KB_H_W2, w2t[ot], hv[g], acc[g][ot]);
     }
 
     // 5. x2, stored for the real positions (the stores' base pinned to every x2 fragment: products before the branch)
@@ -628,7 +711,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
             [unroll] for (int kt = 0; kt < KT; ++kt) x1[g][kt] = kb_ldl(xl[g] + (uint)(16 * kt));
     [unroll] for (int g = 0; g < G; ++g)
         [unroll] for (int ot = 0; ot < KT; ++ot) {
-            x1[g][ot] = KB_ADD8W(x1[g][ot], wgk_round8(acc[g][ot]));  // x1 now holds x2
+            x1[g][ot] = KB_ADD8W(x1[g][ot], KB_OUT(KB_H_W2, acc[g][ot]));  // x1 now holds x2
             pin5 ^= x1[g][ot].x;
         }
     const uint py = P_y + wgk_pin(pin5);
@@ -710,16 +793,16 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #endif
         }
         [unroll] for (int ot = 0; ot < NT; ++ot) {
-            v8f o[G];
+            KB_ACC(KB_H_HEAD) o[G];
 #if KB_BIAS32
-            const v8f b0 = bhd[ot];
+            const KB_ACC(KB_H_HEAD) b0 = KB_S32(KB_H_HEAD, bhd[ot]);
 #else
-            const v8f b0 = wgk_widen8(bhd[ot]);
+            const KB_ACC(KB_H_HEAD) b0 = KB_S16(KB_H_HEAD, bhd[ot]);
 #endif
             [unroll] for (int g = 0; g < G; ++g) o[g] = b0;
             [unroll] for (int kt = 0; kt < KT; ++kt)
-                [unroll] for (int g = 0; g < G; ++g) o[g] = wgk_mma(whd[ot][kt], x1[g][kt], o[g]);
-            [unroll] for (int g = 0; g < G; ++g) heads[g][ot] = wgk_round8(o[g]);
+                [unroll] for (int g = 0; g < G; ++g) o[g] = KB_MMA(KB_H_HEAD, whd[ot][kt], x1[g][kt], o[g]);
+            [unroll] for (int g = 0; g < G; ++g) heads[g][ot] = KB_OUT(KB_H_HEAD, o[g]);
         }
         uint pinh = 0u;
         [unroll] for (int g = 0; g < G; ++g)
