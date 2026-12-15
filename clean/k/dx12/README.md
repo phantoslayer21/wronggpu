@@ -145,8 +145,9 @@ exact path, not byte for byte, and taking one adds a note of create.
   such frame of a context logs one line (`wg_rt_take_frame_note`, logged by the D3D12 executor).
 - `a2`, the output stage (`k_out_color*__a2`, `k_out_pixel_c*__a2`, `hlsl/k_out.hlsli` `KO_APPROX`): its exact divisions
   become `v_rcp_f32` times the dividend plus one correction of the quotient from its exact residual, and two refined
-  reciprocals drop their Newton step; every opaque barrier stays. It needs the compact head (`k_head=compact`, the
-  default): the full head's `k_out_pixel` has no `a2` form.
+  reciprocals drop their Newton step; every opaque barrier stays. Linear RGB going into an FP16 target saturates at
+  +-65504 (`ko_fb`), where the exact forms store +-inf. It needs the compact head (`k_head=compact`, the default): the
+  full head's `k_out_pixel` has no `a2` form.
 
 `k_approx=a1,a2` takes both. Create refuses, in one line, an empty value or list item, an unknown tag, `a1` without the
 exact input kernels, and `a2` with `k_fast=1` or `k_head=full`. It prepares the `__a1` / `__a2` forms (and checks their

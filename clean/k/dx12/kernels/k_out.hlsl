@@ -176,7 +176,7 @@ void ko_store_out(int x, int y, float R, float G, float B, half A)
 {
     float3 v = float3(R, G, B);
     if (nd_output_rne16 != 0u)
-        v = float3(f16tof32(ko_f2h(R)), f16tof32(ko_f2h(G)), f16tof32(ko_f2h(B)));
+        v = float3(f16tof32(ko_f2h(ko_fb(R))), f16tof32(ko_f2h(ko_fb(G))), f16tof32(ko_f2h(ko_fb(B))));
     native_direct_output[uint2((uint)x, (uint)y)] = float4(v, (float)A);
 }
 #endif
@@ -580,11 +580,12 @@ WG_KERNEL(k_out_pixel_c)
             Cog = kinv * kof(Coo * d);
             Cgg = kinv * kof(Cgo * d);
         }
-        const float R = (Yg + Cog) - Cgg, G = Cgg + mad(Cog, kof(0.0f), Yg), B = (Yg - Cog) - Cgg;
+        float R = (Yg + Cog) - Cgg, G = Cgg + mad(Cog, kof(0.0f), Yg), B = (Yg - Cog) - Cgg;
 #if defined(WG_DIRECT_TEXTURES)
         ko_store_out(x, y, R, G, B, cbar3);
 #else
         if (p_omode == KIO_OUT_RGBA16F) {
+            R = ko_fb(R), G = ko_fb(G), B = ko_fb(B);
             wg_st64(p_out, ((uint)y * (uint)p_opitch + (uint)x) * 8u, uint2(ko_f2h(R) | (ko_f2h(G) << 16), ko_f2h(B) | (kh_u(cbar3) << 16)));
         } else if (p_omode == KIO_OUT_RGB32F) {
             const uint o = ((uint)y * (uint)p_opitch + (uint)x) * 12u;
