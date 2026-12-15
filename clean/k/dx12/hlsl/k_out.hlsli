@@ -54,14 +54,22 @@ WG_ARGS_END
 #endif
 // KO_APPROX 1: CLOSE-APPROXIMATION variant a2 (runtime option k_approx=a2; opt-in, never the default): ko_div is
 // v_rcp_f32 times the dividend plus one correction of the quotient from its exact residual (q + r (a - b q), two fma)
-// instead of the exact division, and ko_div_axis and ko_rcp_refined drop their Newton step. ko_rcp_output_bounded and
-// every opaque barrier (kof, koh, kp_opq, the conversion input) stay: without them, measured, one-FP16-ulp differences
-// of mid-range intermediates reach outputs near zero (a few at 4 ulp). Not byte-identical; measured on the port-check
-// output family (6 seeds, plain and special-value inputs): every FP16 output within 1 ulp of exact, about 1e-5 of the
-// values differ.
-#define ko_z (wg_grid_ >> 31)
+// instead of the exact division, and ko_div_axis and ko_rcp_refined drop their Newton step; the rounding barriers
+// (kof, koh, kp_opq, the conversion input: ko_z below) are gone too, so the driver may fuse and regroup. Not
+// byte-identical to HIP and judged by image quality against the exact path; kod, ko_zero and ko_zo stay opaque.
+// ko_zo is always opaque; ko_z (the rounding barriers: each product and FP16 step rounded as HIP rounds it) is the
+// literal 0 in the a2 forms, which lets the driver fuse and regroup there (Fast: not byte-identical anyway)
+#define ko_zo (wg_grid_ >> 31)
+#if KO_APPROX
+#define ko_z 0u
+#else
+#define ko_z ko_zo
+#endif
+// an FP32 zero the driver cannot fold: 0 x stays an operation (NaN for inf x), in every form
+float ko_zero() { return asfloat(ko_zo); }
 float kof(float x) { return asfloat(asuint(x) ^ ko_z); }
-double kod(double x) { uint lo, hi; asuint(x, lo, hi); return asdouble(lo ^ ko_z, hi); }
+// kod stays opaque in every form: kd_exp2's (y + mg) - mg is rint(y) only while the driver cannot fold it
+double kod(double x) { uint lo, hi; asuint(x, lo, hi); return asdouble(lo ^ ko_zo, hi); }
 half koh(half x) { return asfloat16((uint16_t)(asuint16(x) ^ (uint16_t)ko_z)); }
 uint kh2_u(half2 h) { const uint16_t2 v = asuint16(h); return (uint)v.x | ((uint)v.y << 16); }
 half2 kh2_h(uint u) { return asfloat16(uint16_t2((uint16_t)(u & 0xffffu), (uint16_t)(u >> 16))); }
@@ -101,7 +109,7 @@ bool kf_finite(float x) { return (asuint(x) & 0x7f800000u) != 0x7f800000u; }   /
 int ki_min(int a, int b) { return a < b ? a : b; }
 int ki_max(int a, int b) { return a > b ? a : b; }
 int ko_clampi(int i, int n) { return ki_max(ki_min(i, n - 1), 0); }
-int kio_ceil16(int n) { return (n + 15) / 16 * 16; }
+int kio_ceil16(int n) { return (n + 15) & ~15; }
 // R(t): round half away from zero
 float kf_R(float t)
 {
@@ -308,12 +316,12 @@ float4 kio_texel(int x, int y)
     // input stage keeps: it reads RGB only.)
     return native_direct_color_tex.Load(int3((int)nd_rx + x, (int)nd_ry + y, 0));
 #else
-    const uint i = ((uint)y * (uint)f_cpitch + (uint)x) * 4u;
+    const uint ti = (uint)y * (uint)f_cpitch + (uint)x;
     [branch] if ((f_flags & KIO_C16) != 0) {
-        const uint2 h = wg_ld64(f_color, i * 2u);
+        const uint2 h = wg_mem.Load2(((f_color >> 3) + ti) << 3);
         return float4(wg_h2f_lo(h.x), wg_h2f_hi(h.x), wg_h2f_lo(h.y), wg_h2f_hi(h.y));
     }
-    return wg_ld4f(f_color, i * 4u);
+    return asfloat(wg_mem.Load4(((f_color >> 4) + ti) << 4));
 #endif
 }
 
@@ -351,7 +359,7 @@ void ko_motion(int x, int y, out float mvx, out float mvy)
         mvy = wg_h2f(wg_ld16(f_motion, i * 2u + 2u));
         return;
     }
-    const float2 m = asfloat(wg_ld64(f_motion, t * 8u));
+    const float2 m = asfloat(wg_mem.Load2(((f_motion >> 3) + t) << 3));
     mvx = m.x;
     mvy = m.y;
 #endif
@@ -419,7 +427,7 @@ void ko_nearest(int ix, int iy, out int odx, out int ody)
 void kio_ycocg(float R, float G, float B, out float Y, out float Co, out float Cg)
 {
     Y = (0.25f * R + 0.5f * G) + 0.25f * B;
-    Co = mad(R, 0.5f, kof(0.0f) * G) - 0.5f * B;   // the zero opaque: 0 G stays an operation (NaN for inf G)
+    Co = mad(R, 0.5f, ko_zero() * G) - 0.5f * B;   // the zero opaque: 0 G stays an operation (NaN for inf G)
     Cg = (0.5f * G - 0.25f * R) - 0.25f * B;
 }
 float kio_luma_fma(float R, float G, float B) { return mad(B, 0.25f, mad(R, 0.25f, 0.5f * G)); }
@@ -516,6 +524,17 @@ float ko_cubic_unit(float Am1, float A0, float A1, float A2, KoAxis a)
     r = mad(lam * (a.c1 - a.beta), A0, r);
     r = mad(lam * (a.c2 - a.betap), A1, r);
     return mad(lam * a.c3, A2, r);
+}
+// ko_cubic for the column cubic of unit windows: its taps are row cubics of [0, 1) values, never -0, NaN or an FP32
+// denormal (checked over every reachable axis fraction ko_axis can form), so the plain clamp gives ko_sat's bits
+float ko_cubic_rsat(float Am1, float A0, float A1, float A2, KoAxis a)
+{
+    const float lam = 1.37f;
+    float r = mad(a.beta, A0, a.betap * A1);
+    r = mad(lam * a.c0, saturate(Am1), r);
+    r = mad(lam * (a.c1 - a.beta), saturate(A0), r);
+    r = mad(lam * (a.c2 - a.betap), saturate(A1), r);
+    return mad(lam * a.c3, saturate(A2), r);
 }
 // Correctly rounded reciprocal: one Newton step on v_rcp_f32 in [2^-32, 2^32] (HIP ko_rcp_refined, exhaustive GPU check),
 // the IEEE division elsewhere

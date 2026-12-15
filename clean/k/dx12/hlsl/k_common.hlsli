@@ -58,9 +58,44 @@ uint wgk_pin(uint v) { return WaveActiveBitOr(v & wgk_zero()); }
 #ifndef KB_LD_A16
 #define KB_LD_A16 0
 #endif
+// KB_LD16 (the weight and bias loads of k_block.hlsli, wgk_ld8w / wgk_ld16c): 1 = as a 16-byte index (wgk_ld16); 0 = the
+// form above. Only these loads: the operand loads as well measured no faster on RADV.
+#ifndef KB_LD16
+#define KB_LD16 0
+#endif
 uint4 wgk_ld128_a16(uint base, uint off) { return wg_mem.Load4((base + off) & (KB_LD_A16 ? ~15u : ~0u)); }
 uint4 wgk_ld8(uint base, uint off_h) { return wgk_ld128_a16(base, off_h * 2u); }
-void wgk_st8(uint base, uint off_h, uint4 v) { wg_st128(base, off_h * 2u, v); }
+
+// The index form (KB_LD16): base and the runtime part of the offset as 16-byte indices, shifted up last, and the
+// compile-time part (a multiple of 16 bytes) added after the shift: one add of an aligned address and a constant per
+// load instead of add, mask and shift on the byte address. wgk_zero() hides the base's index; with the plain base the
+// driver folds (x >> 4) << 4 back into a mask.
+uint4 wgk_ld16(uint base, uint dyn_b, uint lit_b)
+{
+    return wg_mem.Load4(((((base >> 4) + wgk_zero()) + (dyn_b >> 4)) << 4) + lit_b);
+}
+
+// wgk_ld128_a16 with its byte offset split into the runtime part and the compile-time part (both multiples of 16 bytes).
+uint4 wgk_ld16c(uint base, uint dyn_b, uint lit_b)
+{
+#if KB_LD16
+    return wgk_ld16(base, dyn_b, lit_b);
+#else
+    return wgk_ld128_a16(base, dyn_b + lit_b);
+#endif
+}
+
+// wgk_ld8 with its offset split the same way (in halfs, both multiples of 8).
+uint4 wgk_ld8w(uint base, uint dyn_h, uint lit_h)
+{
+#if KB_LD16
+    return wgk_ld16(base, dyn_h * 2u, lit_h * 2u);
+#else
+    return wgk_ld8(base, dyn_h + lit_h);
+#endif
+}
+
+void wgk_st8(uint base, uint off_h, uint4 v) { wg_mem.Store4((base + off_h * 2u) & (KB_LD_A16 ? ~15u : ~0u), v); }
 uint4 wgk_zero8() { return uint4(0u, 0u, 0u, 0u); }
 v8f wgk_zero8f() { return wg_splat(0.0f); }
 

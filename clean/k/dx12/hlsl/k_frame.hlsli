@@ -153,12 +153,12 @@ float4 kio_texel(KFrameIn F, int x, int y)
 #if WG_DIRECT_TEXTURES
     return nd_raw_color_xy(x, y);
 #else
-    const uint i = ((uint)y * (uint)F.cpitch + (uint)x) * 4u;
+    const uint ti = (uint)y * (uint)F.cpitch + (uint)x;
     if ((F.flags & KIO_C16) != 0) {
-        const uint2 h = wg_ld64(F.color, i * 2u);
+        const uint2 h = wg_mem.Load2(((F.color >> 3) + ti) << 3);
         return float4(wg_h2f_lo(h.x), wg_h2f_hi(h.x), wg_h2f_lo(h.y), wg_h2f_hi(h.y));
     }
-    return wg_ld4f(F.color, i * 4u);
+    return asfloat(wg_mem.Load4(((F.color >> 4) + ti) << 4));
 #endif
 }
 float4 kio_color(KFrameIn F, int ix, int iy)
@@ -194,7 +194,7 @@ void kio_motion(KFrameIn F, int x, int y, out float mvx, out float mvy)
         mvy = wg_h2f_hi(r);
         return;
     }
-    const float2 m = asfloat(wg_ld64(F.motion, ((uint)y * (uint)F.mpitch + (uint)x) * 8u));
+    const float2 m = asfloat(wg_mem.Load2(((F.motion >> 3) + (uint)y * (uint)F.mpitch + (uint)x) << 3));
     mvx = m.x;
     mvy = m.y;
 #endif
@@ -219,7 +219,7 @@ void kio_nearest(KFrameIn F, int ix, int iy, out int odx, out int ody)
     const bool inv = (F.flags & KIO_INV) != 0;
     bool edge;
     if (inv)
-        edge = (c < 0.5f * (a + e) - kf_opq(k * c)) || (c < 0.5f * (b + d) - kf_opq(k * c));
+        edge = (c < 0.5f * (a + e) - kf_rb(k * c)) || (c < 0.5f * (b + d) - kf_rb(k * c));
     else
         edge = (c > kf_fma(c, k, 0.5f * (a + e))) || (c > kf_fma(c, k, 0.5f * (b + d)));
     int bx = 0, by = 0;
@@ -246,7 +246,7 @@ void kio_nearest(KFrameIn F, int ix, int iy, out int odx, out int ody)
 float kio_decode(float t)
 {
     if (t < K_KIO_DECODE_NEAR) return wg_div(1.0f, 1.0f - t);
-    const float e = kf_opq((t + kf_bits(0x3C4FAE29u)) * 9.0f) * kf_bits(0x3FB8AA3Bu);
+    const float e = kf_rb((t + kf_bits(0x3C4FAE29u)) * 9.0f) * kf_bits(0x3FB8AA3Bu);
     return wg_div(kf_exp2(e) - 1.0f, 9.0f * t);
 }
 float kio_encode(float Y)
@@ -259,12 +259,12 @@ float kio_encode(float Y)
 // spec 42 section 1 (draft 2): t0 = v00 + (v10 - v00) fx, t1 = v01 + (v11 - v01) fx, (t0 (1 - fy)) + (t1 fy)
 float4 kio_texel_h4(uint img, uint idx)
 {
-    const uint2 q = wg_ld64(img, idx * 8u);
+    const uint2 q = wg_mem.Load2(((img >> 3) + idx) << 3);
     return float4(wg_h2f_lo(q.x), wg_h2f_hi(q.x), wg_h2f_lo(q.y), wg_h2f_hi(q.y));
 }
 float4 kio_bilinear4(uint img, int w, int h, float cx, float cy)
 {
-    const float px = kf_opq(cx * (float)w) - 0.5f, py = kf_opq(cy * (float)h) - 0.5f;
+    const float px = kf_rb(cx * (float)w) - 0.5f, py = kf_rb(cy * (float)h) - 0.5f;
     const float fx0 = floor(px), fy0 = floor(py);
     const float fx = px - fx0, fy = py - fy0;
     // HIP: finite ? (int)max(min(f, w), -1) : (+inf: w, -inf: -1, NaN: 0). The clamp already gives w / -1 for +-inf
@@ -276,9 +276,9 @@ float4 kio_bilinear4(uint img, int w, int h, float cx, float cy)
     const float omfy = 1.0f - fy;
     const float4 q00 = kio_texel_h4(img, (uint)ya * (uint)w + (uint)xa), q10 = kio_texel_h4(img, (uint)ya * (uint)w + (uint)xb);
     const float4 q01 = kio_texel_h4(img, (uint)yb * (uint)w + (uint)xa), q11 = kio_texel_h4(img, (uint)yb * (uint)w + (uint)xb);
-    const float4 t0 = q00 + kf_opq4(q10 - q00) * fx;
-    const float4 t1 = q01 + kf_opq4(q11 - q01) * fx;
-    return kf_opq4(t0 * omfy) + kf_opq4(t1 * fy);
+    const float4 t0 = q00 + kf_rb4(q10 - q00) * fx;
+    const float4 t1 = q01 + kf_rb4(q11 - q01) * fx;
+    return kf_rb4(t0 * omfy) + kf_rb4(t1 * fy);
 }
 
 // (Y, Co, Cg) of max(RGB, 0) scaled by kappa first (spec 42 6.2) or not (spec 43 4.2: kappa after)

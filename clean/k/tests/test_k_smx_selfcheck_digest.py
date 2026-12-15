@@ -57,7 +57,15 @@ class TestSmxSelfcheckDigest(unittest.TestCase):
                  (os.path.join("clean", "k", "runtime", "model_k.cpp"), "(2 * oxm - 4)"),
                  (os.path.join("clean", "k", "dx12", "kernels", "k_block_split.hlsl"), "#define KS_RD 20"),
                  (os.path.join("clean", "k", "runtime", "runtime_k.cpp"), "return split_m(kernel[11] != 0, a0);"),
-                 (os.path.join("clean", "k", "runtime", "runtime_k.cpp"), "split_m_ = c.backend == 3")]
+                 (os.path.join("clean", "k", "runtime", "runtime_k.cpp"), "split_m_ = c.backend == 3"),
+                 # k_split_wide (e4 / d4): the phase kernels' definitions and text, the option and its default, the redirect and
+                 # the phase launches and scratch
+                 (os.path.join("clean", "k", "dx12", "kernels", "k_block_split_wide.hlsl"), "#define KS_RD 20"),
+                 (os.path.join("clean", "k", "dx12", "kernels", "k_block_split_wide.hlsl"), "entry=ks_merge"),
+                 (os.path.join("clean", "k", "runtime", "runtime_k.cpp"), 'std::string list = "e4,d4";'),
+                 (os.path.join("clean", "k", "runtime", "runtime_k.cpp"), 'std::strncmp(kernel, "k_stagew4_", 10) == 0'),
+                 (os.path.join("clean", "k", "runtime", "runtime_k.cpp"), 'run("w1", ht / 2, 128) && run("w2", kt, 128)'),
+                 (os.path.join("clean", "k", "runtime", "runtime_k.cpp"), "split_wide_cap_ = 24;")]
         for rel, needle in cases:
             with self.subTest(file=rel):
                 tmp = tempfile.mkdtemp(prefix="smx_digest_")

@@ -24,6 +24,9 @@
 // @wg-kernel k_stage_e2 co=k_block.co block=128 wave=32 args=s184:p19.b32
 // @wg-kernel k_stage2_e0 co=k_block.co block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1
 // @wg-kernel k_stage2_e1 co=k_block.co block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1
+// D3D12 only, selected by the runtime option k_e0_mr, on by default (the same entry and arguments as the kernel it replaces):
+//   k_stage2_e0_mr       k_stage2_e0 with KB_MERGE_ROLL = 1, KB_MERGE_STEP = 1: the merge's K loop stays a loop of one input tile per iteration
+// @wg-kernel k_stage2_e0_mr co=k_block.co entry=k_stage2_e0 block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1,KB_MERGE_ROLL=1,KB_MERGE_STEP=1
 // @wg-kernel k_stage_d2 co=k_block.co block=128 wave=32 args=s184:p19.b32
 // @wg-kernel k_stage2_d1 co=k_block.co block=128 wave=32 args=s184:p19.b32,p defines=KB_BIAS32=1,KB_BASE_FORM=1
 // @wg-kernel k_stage_e0 co=k_block.co block=128 wave=32 args=s184:p19.b32 defines=KB_LDS_HALFS=6144
@@ -37,6 +40,7 @@
 // @wg-kernel k_stage_d2__rodd co=k_block.co entry=k_stage_d2 block=128 wave=32 args=s184:p19.b32 defines=K_SMX=1
 // @wg-kernel k_stage2_d1__rodd co=k_block.co entry=k_stage2_d1 block=128 wave=32 args=s184:p19.b32,p defines=K_SMX=1,KB_BIAS32=1,KB_BASE_FORM=1
 #define KB_LD_A16 1   // 16-byte aligned loads (hlsl/k_common.hlsli)
+#define KB_LD16 1     // the weight and bias loads as 16-byte indices (hlsl/k_common.hlsli wgk_ld16; 0 = the KB_LD_A16 form)
 #include "wg_platform.hlsli"
 #include "k_blkparams.hlsli"
 
