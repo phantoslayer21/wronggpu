@@ -1,184 +1,298 @@
-# WrongGPU
+<!-- SPDX-License-Identifier: MIT -->
+<p>
+<a id="wronggpu"></a>
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/brand/v065/readme-mobile.png">
+  <img src="docs/brand/v065/readme.png" width="100%" alt="WrongGPU — DLSS models on Radeon.">
+</picture>
+</p>
 
-**Model M upscaling and Ray Reconstruction on AMD Radeon RX 9000 graphics cards.**
+<p>
+  <a href="https://github.com/phantoslayer21/wronggpu/releases/tag/v0.6.5"><picture><source media="(max-width: 600px)" srcset="docs/brand/v065/download-mobile.png"><img src="docs/brand/v065/download.png" height="36" alt="Download WrongGPU 0.6.5 from the release page"></picture></a>
+  <a href="COMPATIBILITY.md"><picture><source media="(max-width: 600px)" srcset="docs/brand/v065/games-mobile.png"><img src="docs/brand/v065/games.png" height="36" alt="Game compatibility"></picture></a>
+  <a href="https://discord.gg/745z9MfKwm"><picture><source media="(max-width: 600px)" srcset="docs/brand/v065/community-mobile.png"><img src="docs/brand/v065/community.png" height="36" alt="Join the WrongGPU Discord"></picture></a>
+</p>
 
-WrongGPU runs its own implementation of the neural networks behind DLSS super resolution (Model M) and DLSS Ray
-Reconstruction on Radeon RX 9000-series cards. The networks' weights come from your own DLSS files; the arithmetic is
-WrongGPU's, so the output is close to DLSS's but not the same. Its launcher sets up each of your games and gets the
-WrongGPU edition of OptiScaler for them.
+**WrongGPU 0.6.5** · Experimental prerelease · AMD Radeon RX 9000 · Windows 10 or 11 · DirectX 12
 
-**Download:** the [Releases page](https://github.com/phantoslayer21/wronggpu/releases) (latest:
-[0.6.5](https://github.com/phantoslayer21/wronggpu/releases/tag/v0.6.5), a pre-release).
-**Help and bug reports:** the [WrongGPU Discord server](https://discord.gg/745z9MfKwm) (channel #bug-reports) or
-[GitHub issues](https://github.com/phantoslayer21/wronggpu/issues).
+WrongGPU brings DLSS Super Resolution and Ray Reconstruction to Radeon RX 9000 cards. Its launcher sets up each game
+and converts your existing DLSS files on your PC. WrongGPU runs the models with its own code, so image quality can
+differ from NVIDIA’s implementation.
 
-## For players
+[Get started](#get-started) · [Tested games](#tested-games) · [Compare models](#compare-models) · [Troubleshooting](#troubleshooting) · [For developers](#for-developers)
+
+<p>
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/brand/v065/features-mobile.png">
+  <img src="docs/brand/v065/features.png" width="100%" alt="Concept illustrations. Super Resolution brings out the thin cables on a low-resolution bridge. Ray Reconstruction reduces noise in a reflection on a lake.">
+</picture>
+</p>
+
+*These illustrations explain the two features. They don’t show in-game output.*
+
+**New in 0.6.5** — Choose Model K or L per game. Model M stays the default.
+
+[Release notes](clean/installer/RELEASE-NOTES.md) · [All releases](https://github.com/phantoslayer21/wronggpu/releases)
+
+<a id="for-players"></a>
+## Get started
 
 ### What you need
 
-- Windows 10 or 11 and a recent AMD Adrenalin driver.
-- A Radeon RX 9070 or RX 9070 XT. The RX 9060 / RX 9060 XT is supported but not yet tested; older Radeon cards are not
-  supported. No AMD HIP runtime is needed for upscaling or Ray Reconstruction; the optional sparkle guard and frame
-  capture use it.
-- A DirectX 12 game; games with anti-cheat are never supported.
-- An internet connection the first time, so the launcher can download the WrongGPU edition of OptiScaler.
-- DLSS files already on your PC, from any game or app: a DLSS super resolution file of version 310.5 or newer for
-  Model M and Model L, and a DLSS Ray Reconstruction file of version 310.7 or newer for Ray Reconstruction. Model K is
-  also converted from a DLSS file from one of your games. WrongGPU converts them on your PC; the download contains no
-  files or model data of that vendor, and the converted model files are yours alone (please don't share them).
+- **Radeon RX 9070 or RX 9070 XT** with a recent AMD Adrenalin driver. RX 9060 and RX 9060 XT are supported but untested.
+  The team hasn’t tested 8 GB cards. Older Radeon generations are unsupported.
+- **A DirectX 12 game without anti-cheat** on Windows 10 or 11. [Check the game list](COMPATIBILITY.md) before installing.
+- **Your own DLSS files** from an installed game or app. WrongGPU converts them locally. The download contains no NVIDIA
+  files or model weights. Please keep converted models on your PC.
+- **The WrongGPU edition of OptiScaler.** The launcher downloads it on first setup. For offline setup, select a local
+  copy in **Settings**.
+
+<details>
+<summary><strong>Which model files and runtimes do I need?</strong></summary>
+
+| Feature | Local file |
+| --- | --- |
+| Model M or L | `nvngx_dlss.dll` version 310.5 or newer |
+| Model K | `nvngx_dlss.dll` from one of your games |
+| Ray Reconstruction | `nvngx_dlssd.dll` version 310.7 or newer |
+
+The files can come from a different game. Without a suitable Ray Reconstruction file, the game keeps its own denoiser.
+Super Resolution and Ray Reconstruction run on Direct3D 12 without the AMD HIP runtime. Optional sparkle guard and frame
+capture use HIP.
+
+</details>
 
 ### Install in three steps
 
-1. Download `WrongGPU-<version>.zip` from the Releases page, extract it and run `WrongGPU-<version>.exe`. It is not
-   code-signed: if Windows SmartScreen warns, choose **More info → Run anyway** after checking the file name and the
-   published SHA-256.
-2. Pick **Install for this user** or **Run portable**, open a game in the Library and click **Install**.
-3. In the game, choose DLSS as the upscaler, with DLSS Ray Reconstruction where the game offers it. The game's page in
-   the launcher shows what ran under **Last run**. **More → Uninstall WrongGPU** puts the game's own files back exactly.
+1. **Download and verify.** Get [WrongGPU-0.6.5.zip and its checksum](https://github.com/phantoslayer21/wronggpu/releases/tag/v0.6.5).
+   The build is unsigned. Check the SHA-256 before extracting the ZIP and running `WrongGPU-0.6.5.exe`.
+2. **Set up a game.** Choose **Install for this user** or **Run portable**. In **Library**, open your game, click
+   **Install** and follow its checklist. Existing installations can use **Update**.
+3. **Choose the upscaler.** In the game’s graphics settings, select the option the checklist recommends, usually
+   **DLSS**. Enable **DLSS Ray Reconstruction** where supported. With upscaling off, WrongGPU can stay idle.
 
-Borderlands 4 needs one Engine.ini setting for Ray Reconstruction; the launcher offers to add it. RESIDENT EVIL requiem
-needs REFramework, which you install yourself.
+<details>
+<summary><strong>How to check the download on Windows</strong></summary>
 
-### Tested games
+Open PowerShell in the download folder and run
 
-Tested on an RX 9070 XT, with results from 0.6.0 unless a row says otherwise.
-
-| Game | Model M | Ray Reconstruction |
-|---|---|---|
-| Cyberpunk 2077 | yes | yes (main test game) |
-| Borderlands 4 | yes (tested with 0.4.5) | yes, with the Engine.ini setting |
-| RESIDENT EVIL requiem | yes | yes, experimental (needs your own REFramework) |
-| Hogwarts Legacy | yes | not available since the game's November 2026 update |
-| Marvel's Spider-Man 2 | yes (choose FSR in the game) | experimental opt-in, not recommended |
-| LEGO Batman | yes | the game offers none |
-| 007 First Light | not supported (crashes at start under OptiScaler) | |
-
-0.6.5 was re-tested in Cyberpunk 2077 at 1080p: Model M at Quality and at DLAA, Model L and Model K at Quality, and
-Ray Reconstruction with path tracing, with 0 failures logged.
-
-Other games are experimental. See [COMPATIBILITY.md](COMPATIBILITY.md) for the full list, each game's requirements and
-how to add your game.
-
-### Model L and Model K
-
-Model L and Model K are two more super-resolution models, new in 0.6.5, off by default and still under test. Model M
-stays the default. Each is converted once on your PC from a DLSS model file of one of your games:
-
-```bat
-WrongGPU.exe model convert --preset=L
-WrongGPU.exe model convert --preset=K
+```powershell
+Get-FileHash -LiteralPath .\WrongGPU-0.6.5.zip -Algorithm SHA256
 ```
 
-Choose one per game with `WrongGPU.exe set "<the game's .exe>" model=L` (or `model=K`), or in OptiScaler's menu.
+Compare the entire hash with the published `WrongGPU-0.6.5.zip.sha256` on the
+[0.6.5 release page](https://github.com/phantoslayer21/wronggpu/releases/tag/v0.6.5).
+If they differ, **do not run the file**. A matching hash checks the download against the published archive.
+Windows may still warn about the unsigned launcher.
 
-In Cyberpunk 2077 at 1080p Quality on an RX 9070 XT, standing still at the same spot and measured one right after the
-other, the model's GPU time per frame (all of its kernels) was 1.03 ms with Model K and 1.17 ms with Model M
-([measurement](clean/k/records/cp2077-model-k-timing-2026-11-15.json)). Model L took 2.67 ms, measured the same way in
-a later sitting with Model M again at 1.17 ms
-([measurement](clean/l/records/cp2077-model-l-timing-2026-11-16.json)).
+</details>
 
-Faster kernels in 0.6.5 produce the same output. Model L's Swin stage takes 7.0 µs less per frame and its decoder stage
-2.5 µs less at 1440p Quality, and 2.5 µs and 1.0 µs less at 1080p Quality. Model M's final (post) stage takes 2.5 µs
-less at 1440p Quality and 1.5 µs less at 1080p Quality. These are median differences per stage over five rounds of an
-offline benchmark running frames back to back on an RX 9070 XT; in a game the saving per frame can differ.
+**Did it work?** Play a short scene, quit, then open the game’s page in the launcher. Check **Last run** to see
+which features ran.
 
-### Known issues and troubleshooting
+**Want to undo it?** Close the game and choose **More → Uninstall WrongGPU** on its launcher page. Review any file
+warnings, especially if you edited the game folder after installation.
 
-- A rare crash at game start can happen; restarting the game fixes it.
-- Some games or scenes can still show visual bugs, such as artifacts or flicker. With Ray Reconstruction these include
-  ghosting on thin lines in reflections and blotches in Cyberpunk 2077 with path tracing.
-- In RESIDENT EVIL requiem, a single frame very occasionally comes out far too bright or too dark at a scene change.
+## Tested games
 
-Full details are in the [0.6.5 release notes](clean/installer/RELEASE-NOTES.md). For help, click **Collect logs** on the
-game's page in the launcher. It makes a zip on your PC and uploads nothing. Check the zip before sharing it: it can
-contain your Windows user name and local paths. Post it in #bug-reports on [Discord](https://discord.gg/745z9MfKwm) or
-attach it to a [GitHub issue](https://github.com/phantoslayer21/wronggpu/issues), with the game, scene and your settings.
+**Cyberpunk 2077** was retested on an RX 9070 XT with 0.6.5 at 1080p. The run covered Model M at Quality and DLAA,
+Models K and L at Quality, and Ray Reconstruction with path tracing. The test logged zero failures.
 
-WrongGPU is free. If you want to support development, there is an optional tip jar on
-[Ko-fi](https://ko-fi.com/wronggpu); it is never required.
+The other results below come from 0.6.0 on the same GPU unless noted. Game updates can change these results.
+
+| Game | Model M | Ray Reconstruction and setup |
+| --- | --- | --- |
+| [Cyberpunk 2077](COMPATIBILITY.md#cyberpunk-2077-retest) | Yes | Yes, retested in 0.6.5 |
+| [Borderlands 4](COMPATIBILITY.md#borderlands-4-notes) | Yes, in 0.4.5 | Yes. The launcher can edit `Engine.ini` and mark it read-only. |
+| [RESIDENT EVIL requiem](COMPATIBILITY.md#resident-evil-requiem-notes) | Yes | Experimental. Install REFramework first, then select Path Tracing and DLSS. |
+| Hogwarts Legacy | Yes | Unavailable since the November 2026 game update. |
+| Marvel’s Spider-Man 2 | Yes, select FSR | Experimental opt-in. We recommend leaving it off because it can freeze or crash. |
+| LEGO Batman | Yes | The game offers no Ray Reconstruction option. |
+| 007 First Light | Unsupported | The game crashes at startup under OptiScaler. |
+
+Other games are experimental. A game appearing in the launcher doesn’t establish compatibility.
+
+[Full compatibility list](COMPATIBILITY.md) · [How to test another game](docs/TESTING-OTHER-GAMES.md) · [Submit a game report](https://github.com/phantoslayer21/wronggpu/issues/new?template=game-compatibility-report.yml)
+
+<a id="model-l-and-model-k"></a>
+## Compare models
+
+**Start with Model M.** Models K and L are experimental Super Resolution options you can set per game.
+Ray Reconstruction uses its own network.
+
+- **Model K** used less GPU time than M in the Cyberpunk 2077 test below. Its exact mode is the default when you select K.
+- **Model L** uses a larger network with a full-resolution encoder and decoder. The team tested it with HDR input in
+  Cyberpunk 2077 and RESIDENT EVIL requiem. Tests with SDR input were limited to offline runs.
+
+<details>
+<summary><strong>Convert and select Model K or L</strong></summary>
+
+Open a command prompt in the WrongGPU folder. Run the command for the model you want once.
+
+```bat
+WrongGPU.exe model convert --preset=K
+WrongGPU.exe model convert --preset=L
+```
+
+Select the model in the OptiScaler menu, or replace the example path below with your game’s executable.
+Use `model=L` for L or `model=M` to return to the default.
+
+```bat
+WrongGPU.exe set "C:\Games\Example\Game.exe" model=K
+```
+
+</details>
+
+### GPU time in Cyberpunk 2077
+
+Two tests used the same stationary view on an **RX 9070 XT** at **1080p Quality** (1280 × 720 to 1920 × 1080).
+Each chart covers a separate session on a 0–3 ms scale. Lower is faster for the model alone.
+
+<p>
+  <picture>
+    <source media="(max-width: 600px)" srcset="docs/brand/v065/timings-mobile.png">
+    <img src="docs/brand/v065/timings.png" width="100%" alt="Model GPU time in two separate tests. M 1.17 ms and K 1.03 ms on November 15. M 1.17 ms and L 2.67 ms on November 16.">
+  </picture>
+</p>
+
+These measurements don’t tell you total frame time, game FPS or image quality.
+
+<details>
+<summary><strong>Timings and original test records</strong></summary>
+
+| Comparison | Model M | Alternative | Test record |
+| --- | ---: | ---: | --- |
+| M and K | 1.17 ms | K · 1.03 ms | [November 15](clean/k/records/cp2077-model-k-timing-2026-11-15.json) |
+| M and L | 1.17 ms | L · 2.67 ms | [November 16](clean/l/records/cp2077-model-l-timing-2026-11-16.json) |
+
+</details>
+
+<details>
+<summary><strong>Kernel improvements in 0.6.5</strong></summary>
+
+The optimized kernels produced the same output in the project’s tests. Each figure is the median time saved per stage
+over five offline rounds, with frames run back to back on an RX 9070 XT. In-game savings can differ.
+
+| Stage | 1080p Quality | 1440p Quality |
+| --- | ---: | ---: |
+| Model L · Swin | 2.5 µs | 7.0 µs |
+| Model L · Decoder | 1.0 µs | 2.5 µs |
+| Model M · Final stage | 1.5 µs | 2.5 µs |
+
+</details>
+
+<a id="known-issues-and-troubleshooting"></a>
+## Troubleshooting
+
+<details>
+<summary><strong>The overlay says AMD FSR, or I don’t see an overlay</strong></summary>
+
+With the WrongGPU edition of OptiScaler, enable the FPS overlay before starting the game. Another OptiScaler build can
+display AMD FSR even when WrongGPU runs. Some games use a direct path without the OptiScaler overlay.
+Check [Last run and the active path](COMPATIBILITY.md#check-what-ran-before-reporting) after quitting.
+
+</details>
+
+<details>
+<summary><strong>The game crashes at startup</strong></summary>
+
+Check [known game exceptions](#tested-games) first. A rare startup crash in otherwise supported games can clear after
+a restart. If it repeats, report the game, patch, driver and settings. 007 First Light has a separate known startup
+failure under OptiScaler.
+
+</details>
+
+<details>
+<summary><strong>I see flicker, ghosting or a bright flash</strong></summary>
+
+Some scenes can show artifacts or flicker. Ray Reconstruction can leave trails on thin lines in reflections or
+blotches in Cyberpunk 2077 with path tracing. RESIDENT EVIL requiem can occasionally show a single overexposed or
+underexposed frame at a scene change. Include a checkpoint and camera move so another player can repeat the test.
+
+</details>
+
+### Get help
+
+Use [Discord](https://discord.gg/745z9MfKwm) in **#bug-reports** or [open a GitHub issue](https://github.com/phantoslayer21/wronggpu/issues).
+Include your game, GPU, driver, scene, settings and **Last run** result.
+
+**Collect logs** creates a ZIP on your PC and uploads nothing. Review it before sharing. Logs can contain your Windows
+username and local paths. Report security problems [privately](SECURITY.md).
 
 ## For developers
 
-WrongGPU is an independent, clean-room implementation: the clean team that wrote its code never saw DLSS source code,
-disassembly or another port's kernels. [docs/CLEAN-ROOM.md](docs/CLEAN-ROOM.md) describes the process and who made what:
-the converter maps and test vectors in `data/` come from the separate spec team, and a few launcher / front-end helpers
-were adapted from WrongGPU 0.2.0 code. No NVIDIA DLSS file is included in this repository or in WrongGPU's packages. The
-network's weights come from the player's own DLSS file (`nvngx_dlss.dll` / `nvngx_dlssd.dll`, for DLSS super resolution
-and DLSS Ray Reconstruction): WrongGPU's converter reads it on the player's PC and writes WrongGPU's own model file
-there. Nothing from that file is ever redistributed.
+WrongGPU is an independent clean-room implementation. The clean team wrote the GPU implementation without seeing
+DLSS source code, disassembly or other ports’ kernels. The separate spec team supplied converter maps and synthetic
+test vectors in `data/`. A few launcher and front-end helpers were adapted from WrongGPU 0.2.0.
+[Read the clean-room process](docs/CLEAN-ROOM.md).
 
-This repository was first published as one snapshot of 0.6.0 and now carries the source of 0.6.5 (tag `v0.6.5`). The
-documents under `clean/` are the implementation's design and format notes. They refer to the clean-room specification,
-internal questions and answers, and internal results notes that are not part of this repository. Per-file provenance
-records are kept privately by the maintainer.
+[Build from source](BUILDING.md) · [Release process](RELEASING.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
 ### How it works
 
-```text
-player's DLSS file ──> converter (clean/converter) ──> model.wgcm (on the player's PC, never shipped)
-                                                           │
-game ──> OptiScaler / FSR interface ──> FSR front end (clean/fsr) ──> runtime (clean/runtime, clean/rr_f/runtime)
-                                                                         │
-                       Direct3D 12 kernels (clean/dx12, clean/rr_f/kernels) or HIP kernels (clean/kernels)
-```
+1. **Conversion.** The converter uses maps such as `data/preset-M.v1.map.json` and `data/preset-F.v1.map.json`
+   to locate tensors in the player’s files. The maps contain offsets, strides and digests. The weights stay on the
+   player’s PC in a converted model file. WrongGPU distributes neither the original files nor the weights.
+2. **Frame processing.** OptiScaler or the game’s FSR interface feeds the FSR front end. The runtime executes the
+   network once per frame on the game’s Direct3D 12 device. When WrongGPU can’t run, the front end can fall back to AMD FSR.
+3. **Ray Reconstruction.** An ASI plugin in `clean/rr_f/proxy` handles the game’s Ray Reconstruction calls.
+   The launcher manages installation, restoration, conversion and reporting.
 
-The converter finds tensors using maps (`data/preset-M.v1.map.json`, `data/preset-F.v1.map.json`) containing offsets,
-strides and digests, but no weights. The runtime runs the network once per frame on the game's Direct3D 12 device. The
-FSR front end hands each frame to the runtime, or to AMD's FSR when WrongGPU cannot run. The Ray Reconstruction plugin
-(`clean/rr_f/proxy`, an ASI plugin) answers the game's Ray Reconstruction calls. The launcher finds games, installs and
-uninstalls WrongGPU with byte-exact restore, gets OptiScaler, runs the converter and shows what ran.
+<a id="repository-layout"></a>
 
-### Repository layout
+<details>
+<summary><strong>Repository layout and implementation notes</strong></summary>
 
-| Path | Content |
-|---|---|
-| `clean/converter` | the model converter (C++) and its tests |
-| `clean/runtime`, `clean/runner`, `clean/kernels` | Model M runtime library, build script, HIP kernels |
-| `clean/dx12` | Direct3D 12 kernels of Model M and their build (`build_dx12.py`) |
-| `clean/rr_f` | Ray Reconstruction: reference, kernels, runtime, plugin, tests |
-| `clean/k` | Model K (a per-game choice since 0.6.5, off by default) |
-| `clean/fsr` | FSR front end (FidelityFX API provider, `amd_fidelityfx_dx12.dll`) |
-| `clean/installer` | the WrongGPU launcher |
-| `clean/wgshared` | settings registry shared by the front end, the plugin and the launcher |
-| `clean/reference`, `clean/equiv`, `clean/tests` | NumPy references, equivalence tools, unit tests |
-| `clean/third_party` | AMD FidelityFX SDK headers (MIT) |
-| `data` | converter maps and synthetic test vectors |
+| Path | Purpose |
+| --- | --- |
+| [clean/converter](clean/converter) | C++ converter and tests |
+| [clean/runtime](clean/runtime), [clean/runner](clean/runner), [clean/kernels](clean/kernels) | Model M runtime, runner and HIP kernels |
+| [clean/dx12](clean/dx12) | Model M Direct3D 12 kernels and their build script |
+| [clean/k](clean/k), [clean/l](clean/l) | Optional Model K and Model L implementations |
+| [clean/rr_f](clean/rr_f) | Ray Reconstruction reference, kernels, runtime, plugin and tests |
+| [clean/fsr](clean/fsr) | FSR front end and FidelityFX API provider |
+| [clean/installer](clean/installer) | Launcher and installer |
+| [clean/wgshared](clean/wgshared) | Settings shared by the front end, plugin and launcher |
+| [clean/reference](clean/reference), [clean/equiv](clean/equiv), [clean/tests](clean/tests) | NumPy references, equivalence tooling and tests |
+| [clean/third_party](clean/third_party) | AMD FidelityFX SDK headers |
+| [data](data) | Converter maps and synthetic test vectors |
 
-Model M's runtime includes the input encoder, Swin transformer blocks, coefficient decoder, output reconstruction and
-filter, and auto-exposure. Ray Reconstruction adds its window blocks, head, output stage and resolve. Direct3D 12 compute
-shaders are compiled with DXC; HIP kernels for gfx1201 / gfx1200 are compiled with the AMD HIP SDK. Model K also has
-NumPy reference code in `clean/k/reference`, and Ray Reconstruction in `clean/rr_f/reference`.
+Model M includes an input encoder, Swin transformer blocks, a coefficient decoder, output reconstruction, filtering and
+auto-exposure. Ray Reconstruction adds window blocks, a head, an output stage and a resolve. DXC compiles the
+Direct3D 12 shaders. The AMD HIP SDK builds HIP kernels for gfx1201 and gfx1200.
 
-Tests use synthetic vectors in `data/` and `clean/**/tests`; no model data or game frame captures are included. The only
-non-synthetic test data is in `clean/installer/tests/logs/`: some fixtures are trimmed excerpts of WrongGPU's own game
-logs, with process ids, device pointers and paths replaced. See that folder's README.md and docs/CLEAN-ROOM.md.
+The repository began as a 0.6.0 snapshot. [Tag v0.6.5](https://github.com/phantoslayer21/wronggpu/tree/v0.6.5)
+contains the source for this release. Design notes under `clean/` refer to internal specifications and results
+that aren’t in this repository. The maintainer keeps per-file provenance records privately.
 
-Building: [BUILDING.md](BUILDING.md). Security issues: [SECURITY.md](SECURITY.md). Code of conduct:
-[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+Tests use synthetic vectors. The exceptions in [clean/installer/tests/logs](clean/installer/tests/logs) are trimmed
+project logs with identifying paths, process IDs and device pointers replaced. No model data or game frames are included.
+
+</details>
 
 ## Contributing
 
-WrongGPU is developed in the open by its community. Start with the
-[welcome discussion](https://github.com/phantoslayer21/wronggpu/discussions/1). The project owner reviews and merges
-changes, and builds and publishes the official releases.
+Start with the [welcome discussion](https://github.com/phantoslayer21/wronggpu/discussions/1) and
+[contribution guide](CONTRIBUTING.md). The project owner reviews and merges changes and publishes official builds.
 
-- **Players:** test games and report them using [COMPATIBILITY.md](COMPATIBILITY.md), or report bugs with the launcher's
-  **Collect logs** zip.
-- **Developers:** pick an item from [ROADMAP.md](ROADMAP.md) or an open issue and open a pull request. A good first step
-  is to [build WrongGPU from a fresh clone](https://github.com/phantoslayer21/wronggpu/issues/2) and report where
-  BUILDING.md breaks.
+- **Players** can [report a game](COMPATIBILITY.md#how-to-add-your-game) or share a reproducible bug.
+- **Developers** can [try a fresh build](https://github.com/phantoslayer21/wronggpu/issues/2) or pick an
+  [open issue](https://github.com/phantoslayer21/wronggpu/issues). Follow the clean-room statement requirements
+  and include a `Signed-off-by` line on every commit.
 
-Every pull request needs the clean-room statement and a `Signed-off-by` line on each commit, as
-[CONTRIBUTING.md](CONTRIBUTING.md) explains. CI checks licences, line endings, and CPU builds and tests on Windows. A
-maintainer then performs a clean-room scan and review. Changes to kernels, the runtime, the front end or the Ray
-Reconstruction plugin also need a test on a Radeon RX 9000-series card before the owner merges.
+CI checks licensing, line endings, CPU builds and Windows tests. A maintainer performs a clean-room scan and review.
+Changes to kernels, the runtime, the front end or the Ray Reconstruction plugin also need RX 9000 hardware testing.
+
+Thanks to [j0nsh1n](https://github.com/j0nsh1n) for issue reports, Linux testing notes and work on Ray Reconstruction
+under Proton. See the [release credits](clean/installer/RELEASE-NOTES.md#thanks) and [Code of Conduct](CODE_OF_CONDUCT.md).
+
+WrongGPU is free. You can support development through [Ko-fi](https://ko-fi.com/wronggpu).
 
 ## Licence
 
-From this source onward, WrongGPU's source code and the official WrongGPU builds made from it are under the MIT licence
-([LICENSE](LICENSE)); this statement covers builds of this source and later, not packages published before it.
-Third-party components and their licences: [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES). OptiScaler, which the launcher
-downloads, is a separate project under its own licence (GPL-3.0).
+The [MIT licence](LICENSE) covers WrongGPU’s source and official builds from this revision onward.
+It does not apply retroactively to earlier packages.
+See [third-party notices](THIRD-PARTY-NOTICES). OptiScaler is a separate download under GPL-3.0.
 
-DLSS is a trademark of NVIDIA Corporation; AMD, Radeon, FidelityFX and FSR are trademarks of Advanced Micro Devices,
-Inc. WrongGPU is an independent project, not affiliated with or endorsed by either company or by any game publisher.
+DLSS is a trademark of NVIDIA Corporation. AMD, Radeon, FidelityFX and FSR are trademarks of Advanced Micro Devices, Inc.
+WrongGPU is an independent project. Neither company nor any game publisher endorses it or is affiliated with it.
