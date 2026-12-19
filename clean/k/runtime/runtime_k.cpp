@@ -946,6 +946,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (h16_on(name)) {
         const char* sig = st.head ? "s184:p19.b32,p,p,p" : "s184:p19.b32,p";
         if (!dev_->require_d3d12_port(kernel + "__h", sig)) return dfail();
+        if (e0_mr_ && std::strcmp(name, "e0") == 0 && !dev_->require_d3d12_port("k_stage2_e0_mr__h", sig)) return dfail();
         if (one && !dev_->require_d3d12_port(kernel + "__rodd__h", sig)) return dfail();
       }
       // k_f8: the __q ports take the twin's arguments and KF8Params
@@ -1130,10 +1131,10 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       }
       // the default rolled e0 is an optimisation: a k_stage2_e0_mr pipeline that fails to prepare (as above) gives the plain
       // e0 (prepared in this loop)
-      if (!(e0_mr_default_ && k == "k_stage2_e0_mr")) return dfail();
+      if (!(e0_mr_default_ && (k == "k_stage2_e0_mr" || k == "k_stage2_e0_mr__h"))) return dfail();
       e0_mr_ = false;
-      notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: k_stage2_e0_mr refused (") + dev_->err() +
-                "); stage e0 runs k_stage2_e0";
+      notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: ") + k + " refused (" + dev_->err() +
+                (k == "k_stage2_e0_mr" ? "); stage e0 runs k_stage2_e0" : "); stage e0's FP16 form runs k_stage2_e0__h");
     }
     prepared_ = true;
     // Pipeline refusals can change which stages keep their __h or __q forms.
@@ -1666,6 +1667,7 @@ bool KRuntime::launch(const char* kernel, unsigned grid, unsigned block, void* a
   }
   // SMX-SELFCHECK-SOURCE END
   if (e0_mr_ && std::strcmp(kernel, "k_stage2_e0") == 0) kernel = "k_stage2_e0_mr";  // k_e0_mr=on
+  if (e0_mr_ && std::strcmp(kernel, "k_stage2_e0__h") == 0) kernel = "k_stage2_e0_mr__h";
   void* args[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
   if (pending_mark_ >= 0) {
     const int e = pending_mark_;
@@ -2323,6 +2325,7 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
         v.push_back(s + ph);
   }
   if (e0_mr_) v.push_back("k_stage2_e0_mr");  // k_e0_mr: the stage's kernel runs under this name
+  if (e0_mr_ && h16_on("e0")) v.push_back("k_stage2_e0_mr__h");  // also with e0 on FP8: its fallback to __h launches this
   v.push_back("k_mix_probe");
   v.push_back("k_mix_probe__rodd");
   v.push_back((compact_head_ ? "k_out_pixel_c" : "k_out_pixel") + d);

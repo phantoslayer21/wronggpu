@@ -142,7 +142,8 @@ class TestFastCreate(unittest.TestCase):
             "k_stage_d1__rodd__q", "k_stage_e2__rodd__q", "k_stage_d2__rodd__q",
             "k_stagew2_e3__rodd__q", "k_stagew2_d3__rodd__q",
         }
-        all8_h = {k[:-3] + "__h" for k in all8_q}
+        # rolled e0 (on by default) launches its own __h form in place of k_stage2_e0__h
+        all8_h = {k[:-3] + "__h" for k in all8_q} - {"k_stage2_e0__h"} | {"k_stage2_e0_mr__h"}
         got = create("k_mode=fast", frame=True)
         self.assertEqual(got["frame"], "1", got["error"])
         self.assertEqual({k for k in got["launched"] if k.endswith(("__h", "__q"))}, all8_q)
@@ -288,6 +289,18 @@ class TestFastCreate(unittest.TestCase):
                 got = create(options, fails=fails)
                 self.assertEqual(got["created"], "0")
                 self.assertIn("CreateComputePipelineState(" + fails[0], got["error"])
+
+    def test_rolled_e0_fp16_refusal_falls_back_to_plain_e0(self):
+        """A refused k_stage2_e0_mr__h pipeline turns the rolled e0 off: e0 keeps FP16 on the plain k_stage2_e0__h, and with FP8
+        on keeps k_stage2_e0__q (whose own fallback form is then k_stage2_e0__h)."""
+        for opts, e0 in (("k_mode=fast;k_f8=none", "k_stage2_e0__h"), ("k_mode=fast", "k_stage2_e0__q")):
+            with self.subTest(options=opts, refused="k_stage2_e0_mr__h"):
+                got = create(opts, fails=("k_stage2_e0_mr__h",), frame=True)
+                self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
+                self.assertIn("k_stage2_e0_mr__h refused", got["notes"])
+                self.assertIn("stage e0's FP16 form runs k_stage2_e0__h", got["notes"])
+                self.assertIn(e0, got["launched"])
+                self.assertNotIn("k_stage2_e0_mr__h", got["launched"])
 
     def test_k_h16_follows_the_shader_set(self):
         pre = ("k_stage2_e1__h", "k_stage2_e0__h", "k_stage2_d0_hp__h")

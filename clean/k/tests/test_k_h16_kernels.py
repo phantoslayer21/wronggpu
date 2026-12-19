@@ -109,7 +109,9 @@ class TestKH16Kernels(unittest.TestCase):
         """The narrow FP8 kernels use KB_F8=3 for fixed mixing and KB_F8=2 for softmax stages."""
         decls = {d["name"]: d for d in B.kernel_decls(KBLOCK)}
         q = sorted(n for n in decls if n.endswith("__q"))
-        self.assertEqual(q, sorted(n[:-3] + "__q" for n in decls if n.endswith("__h")))
+        # the rolled e0 __h form has no twin: e0 on FP8 launches k_stage2_e0__q
+        twinned = [n for n in decls if n.endswith("__h") and n != "k_stage2_e0_mr__h"]
+        self.assertEqual(q, sorted(n[:-3] + "__q" for n in twinned))
         for n in q:
             d, h = decls[n], decls[n[:-3] + "__h"]
             for key in ("entry", "co", "block", "wave"):
