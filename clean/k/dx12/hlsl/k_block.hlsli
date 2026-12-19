@@ -739,8 +739,14 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
                     [unroll] for (int ct = 0; ct < 2; ++ct) sc = KB_MMA(KB_H_SC, kf[2 * st + ct], q[g][ct], sc);
                     const uint4 u = KB_CLAMP8W(KB_OUT(KB_H_SC, sc), WGK_SOFTMAX_C | 0x8000u, WGK_SOFTMAX_C);
                     const uint4 u2 = wgk_mul8(u, u);
+#if WGK_FUSE
+                    uint4 o;   // Fast __h forms: 1 - kappa u^2 as one fused operation
+                    [unroll] for (uint oi = 0; oi < 4u; ++oi)
+                        o[oi] = wgk_u(mad(wgk_c2(WGK_SOFTMAX_KAPPA | 0x8000u), wgk_h2(u2[oi]), wgk_c2(WGK_H_ONE)));
+#else
                     const uint4 k2 = wgk_mul8(wgk_splat8h(WGK_SOFTMAX_KAPPA), u2);
                     const uint4 o = KB_SUB8S(wgk_splat8h(WGK_H_ONE), k2);
+#endif
                     gg[st] = KB_MUL8S(u, o);
                 }
                 wgk_softmax_weights(gg, pa);

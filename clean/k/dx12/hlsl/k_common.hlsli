@@ -52,7 +52,12 @@ half2 wgk_c2(uint h) { return wgk_h2((h & 0xffffu) * 0x10001u); }   // splatted 
 // feed its result straight into an FP16 -> FP32 conversion: the driver folds an FP16 fma followed by the conversion into
 // one v_fma_mix_f32 with no FP16 rounding in between (that is why wgk_sumsq8 keeps the multiply + xor).
 half2 wgk_nz2() { return wgk_h2(0x80008000u ^ (wgk_zero() * 0x10001u)); }
+#if WGK_FUSE
+// Fast __h forms: a plain product, so the driver may fuse it into the next add (Fast is judged on image quality, not bytes)
+half2 wgk_fm(half2 a, half2 b) { return a * b; }
+#else
 half2 wgk_fm(half2 a, half2 b) { return mad(a, b, wgk_nz2()); }
+#endif
 // FP16 element i (0..7) of a fragment, as bits / as FP32 (exact)
 uint wgk_el(uint4 v, uint i) { return (v[i >> 1] >> ((i & 1u) * 16u)) & 0xffffu; }
 float wgk_elf(uint4 v, uint i) { return f16tof32(wgk_el(v, i)); }
@@ -244,11 +249,16 @@ uint wgk_act2(uint xu)
 {
     const half2 x = wgk_h2(xu);
     const half2 t = min(max(x, wgk_c2(WGK_H_M2)), wgk_c2(WGK_H_2));
+#if WGK_FUSE
+    const half2 p = mad(wgk_c2(WGK_ACT_B | 0x8000u), abs(t), wgk_c2(WGK_ACT_A));
+    const half2 q = mad(t, p, wgk_c2(WGK_H_HALF));
+#else
     const half2 at = abs(t);
     const half2 bt = wgk_fm(wgk_c2(WGK_ACT_B), at);   // the two products that feed an addition, and the result: the
     const half2 p = wgk_c2(WGK_ACT_A) - bt;           // exact fma form; a - b|t| feeds a multiply and 0.5 + t p the last
     const half2 tp = wgk_fm(t, p);                    // multiply: an addition cannot be fused into those (as wgk_act2n)
     const half2 q = wgk_c2(WGK_H_HALF) + tp;
+#endif
     return wgk_u(wgk_fm(x, q));
 }
 uint4 wgk_act8(uint4 x)
@@ -262,11 +272,16 @@ uint wgk_act2n(uint xu)
 {
     const half2 x = wgk_h2(xu);
     const half2 t = min(max(x, wgk_c2(WGK_H_M2)), wgk_c2(WGK_H_2));
+#if WGK_FUSE
+    const half2 p = mad(wgk_c2(WGK_ACT_B | 0x8000u), abs(t), wgk_c2(WGK_ACT_A));
+    const half2 q = mad(t, p, wgk_c2(WGK_H_HALF));
+#else
     const half2 at = abs(t);
     const half2 bt = wgk_fm(wgk_c2(WGK_ACT_B), at);
     const half2 p = wgk_c2(WGK_ACT_A) - bt;
     const half2 tp = wgk_fm(t, p);
     const half2 q = wgk_c2(WGK_H_HALF) + tp;
+#endif
     return wgk_u(x * q);
 }
 uint4 wgk_act8n(uint4 x)
@@ -296,8 +311,13 @@ void wgk_softmax_weights(uint4 gg[4], out uint4 pa[4])
 // FP16 squares, then v_fma_mix_f32 x2_half * 1 + ss = the FP32 addition of the exact FP16 value).
 float wgk_sumsq8(uint4 x, float ss)
 {
+#if WGK_FUSE
+    // Fast __h forms: the FP32 square of each FP16 channel (exact) fused into the sum
+    [unroll] for (uint j = 0; j < 8u; ++j) { const float c = wgk_elf(x, j); ss = mad(c, c, ss); }
+#else
     const uint4 q = wgk_mul8x(x, x);
     [unroll] for (uint j = 0; j < 8u; ++j) ss = ss + wgk_elf(q, j);
+#endif
     return ss;
 }
 
