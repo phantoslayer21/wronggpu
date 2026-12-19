@@ -52,10 +52,11 @@
 // The __a2 forms: the opt-in close approximation a2 (runtime option k_approx=a2, never the default): divisions on
 // v_rcp_f32 with one quotient correction, two reciprocals without their Newton step, every opaque barrier kept
 // (hlsl/k_out.hlsli KO_APPROX); not byte-identical to HIP.
+// The compact-head __a2 forms (the game's Fast output) also set KO_SOFT_TRUST and KO_CHROMA_FLOOR (see 3.2 and 6.1).
 // @wg-kernel k_out_color__a2 co=k_io.co entry=k_out_color block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 defines=KO_APPROX=1
-// @wg-kernel k_out_pixel_c__a2 co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 defines=KO_COMPACT=1,KO_APPROX=1
+// @wg-kernel k_out_pixel_c__a2 co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 defines=KO_COMPACT=1,KO_APPROX=1,KO_SOFT_TRUST=0.3f,KO_CHROMA_FLOOR=0.2f
 // @wg-kernel k_out_color_direct__a2 co=k_io.co entry=k_out_color block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 rs=direct defines=WG_DIRECT_TEXTURES=1,KO_APPROX=1
-// @wg-kernel k_out_pixel_c_direct__a2 co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 rs=direct defines=KO_COMPACT=1,WG_DIRECT_TEXTURES=1,KO_APPROX=1
+// @wg-kernel k_out_pixel_c_direct__a2 co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 rs=direct defines=KO_COMPACT=1,WG_DIRECT_TEXTURES=1,KO_APPROX=1,KO_SOFT_TRUST=0.3f,KO_CHROMA_FLOOR=0.2f
 // The __a5 forms (runtime option k_out=a5 with k_mode=fast): relaxed intermediate rounding while keeping the
 // per-sub-sample best-E fallback.
 // @wg-kernel k_out_pixel_c__a5 co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 defines=KO_COMPACT=1,KO_APPROX=1,KO_FAST_VALU=1
@@ -66,6 +67,10 @@
 #endif
 #include "k_out.hlsli"
 
+// KO_SOFT_TRUST w (Fast only): the blend logit also takes its two nearest neighbour cells per axis, weight w at a
+// quarter cell (bilinear: 0.25), and keeps the larger of that and its own value. KO_CHROMA_FLOOR f (Fast only): the
+// colour rate rr of 6.1 becomes f + (1 - f) mh instead of the spec's 0.1 + 0.9 mh, which raises the current frame's
+// colour share beta_c where mh is small. Unset, the spec output stage.
 #ifndef KO_COMPACT
 #define KO_COMPACT 1
 #endif
@@ -293,6 +298,26 @@ void ko_store_out(int x, int y, float R, float G, float B, half A)
 }
 #endif
 
+#if defined(KO_SOFT_TRUST) && KO_COMPACT
+float ko_cell_nv9(int cx, int cy)
+{
+    const float l = (float)kh_bits(wg_mem.Load((((p_N >> 3) + (uint)cy * (2u * (uint)f_Bw) + (uint)cx) << 3) + 4u) & 0xffffu);
+    return clamp(l, -65504.0f, 65504.0f);   // finite FP16 logits unchanged; an infinity or NaN cannot make the blend NaN
+}
+// the logit at the pixel centre, interpolated over the four nearest network cells; the larger of that and the own cell's
+// (a smoothed lower trust gave more ghosting on the ground-truth scenes; this one only removes the 2 x 2 steps)
+float ko_soft_nv9(half nv9, int cx, int cy, float px, float py, int u, int v)
+{
+    const float fx = mad(f_s, px, -((float)u + 0.5f)), fy = WaveReadLaneFirst(mad(f_s, py, -((float)v + 0.5f)));
+    const int nx = ki_max(ki_min(cx + (fx >= 0.0f ? 1 : -1), 2 * f_Bw - 1), 0);
+    const int ny = WaveReadLaneFirst(ki_max(ki_min(cy + (fy >= 0.0f ? 1 : -1), 2 * f_Bh - 1), 0));
+    const float bx = 4.0f * KO_SOFT_TRUST * abs(fx), by = WaveReadLaneFirst(4.0f * KO_SOFT_TRUST * abs(fy));
+    const float own = clamp((float)nv9, -65504.0f, 65504.0f), own_y = ko_cell_nv9(cx, ny);
+    const float r0 = mad(bx, ko_cell_nv9(nx, cy) - own, own);
+    const float r1 = mad(bx, ko_cell_nv9(nx, ny) - own_y, own_y);
+    return max(mad(by, r1 - r0, r0), (float)nv9);
+}
+#endif
 // spec 43 output stage per pixel (HIP ko_pixel<COMPACT, false>)
 WG_KERNEL(k_out_pixel_c)
 {
@@ -455,7 +480,11 @@ WG_KERNEL(k_out_pixel_c)
     float4 Hh = ko_bilinear_hc(W16, H16, wx * u_invW16, wy * u_invH16);
 
     // 3.2 blend logit (|t| <= 3 keeps 9 t^2 + 27 in [27, 108]: ko_div_inrange is exact without a wg_div cold branch)
+#if defined(KO_SOFT_TRUST) && KO_COMPACT
+    const float t = 0.5f * ko_soft_nv9(nv9, 2 * bxn + (k & 1), 2 * byn + (k >> 1), px, py, u, v);
+#else
     const float t = 0.5f * (float)nv9;
+#endif
     float alpha;
     if (t < -3.0f) {
         alpha = 0.0f;
@@ -641,7 +670,11 @@ WG_KERNEL(k_out_pixel_c)
     const half gbar = kh_mul((half)0.25, (kp_lo(gam2[0]) + kp_lo(gam2[1])) + (kp_hi(gam2[0]) + kp_hi(gam2[1])));
     const half mh = kh_bits(ma_r & 0xffffu);
     const half MU = kh_bits(0x27aeu), NU = kh_bits(0x3c20u);   // (h16)0.03f, (h16)(1.0 / 0.97)
+#ifdef KO_CHROMA_FLOOR
+    const half rr = (half)KO_CHROMA_FLOOR + kh_mul((half)(1.0f - KO_CHROMA_FLOOR), mh);
+#else
     const half rr = kh_bits(0x2e66u) + kh_mul(kh_bits(0x3b33u), mh);   // 0.1 + 0.9 mh
+#endif
     const half d0 = kh_mul(mh - MU, NU);
     const half d1 = kh_mul(rr - MU, NU);
     const half beta_c = koh(kh_sat(mad(gbar, rr - d1, d1)));   // (converted to FP32 in 6.5)
