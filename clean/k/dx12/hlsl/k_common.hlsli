@@ -303,8 +303,15 @@ float wgk_sumsq8(uint4 x, float ss)
 
 // Mirror about the edge token, edge not repeated (spec 41): -1 -> 1, n -> n - 2; repeated for far positions (HIP
 // wgk_mirror; branchless: for 0 <= p < n the general formula gives p, and n = 1 gives 0).
+// The Fast forms (KB_F16) take a remainder-free form for maps of 9 or more tokens, where the block callers stay within
+// -(n - 1) <= p <= 2(n - 1) (window overhang at most 7 fine / 3 coarse tokens) and it gives the same token. n is
+// uniform, so it is a scalar branch. Exact keeps one form: there the branch did not pay on the card.
 int wgk_mirror(int p, int n)
 {
+#if defined(KB_F16) && KB_F16
+    [branch] if (n >= 9)
+        return p < 0 ? -p : (p < n ? p : 2 * (n - 1) - p);
+#endif
     const int per = max(2 * (n - 1), 1);
     int r = p % per;
     r = select(r < 0, r + per, r);
