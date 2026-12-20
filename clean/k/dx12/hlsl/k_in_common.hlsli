@@ -156,7 +156,7 @@ float ki_T(float z)
 {
     return z * kf_max(ki_rcp(z + 1.0f), kf_bits(0x38D1B717u));
 }
-float ki_L(float Y, bool hdr) { return hdr ? Y : ki_div(Y, kf_max(1.0f - kf_opq(Y), kf_bits(0x3E4CCCCDu))); }
+float ki_L(float Y, bool hdr) { return hdr ? Y : ki_div(Y, kf_max(1.0f - kf_rb(Y), kf_bits(0x3E4CCCCDu))); }
 
 struct KiFine {  // spec 42 section 5 per fine position
     bool valid;

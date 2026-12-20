@@ -321,8 +321,8 @@ float4 kio_bilinear4(uint img, int w, int h, float cx, float cy)
     const float4 q10 = float4(wg_h2f_lo(q10u.x), wg_h2f_hi(q10u.x), wg_h2f_lo(q10u.y), wg_h2f_hi(q10u.y));
     const float4 q01 = float4(wg_h2f_lo(q01u.x), wg_h2f_hi(q01u.x), wg_h2f_lo(q01u.y), wg_h2f_hi(q01u.y));
     const float4 q11 = float4(wg_h2f_lo(q11u.x), wg_h2f_hi(q11u.x), wg_h2f_lo(q11u.y), wg_h2f_hi(q11u.y));
-    const float4 t0 = q00 + kf_opq4(q10 - q00) * fx;
-    const float4 t1 = q01 + kf_opq4(q11 - q01) * fx;
+    const float4 t0 = q00 + kf_rb4(q10 - q00) * fx;
+    const float4 t1 = q01 + kf_rb4(q11 - q01) * fx;
     return kf_pm4(t0, (float4)omfy) + kf_pm4(t1, (float4)fy);
 }
 

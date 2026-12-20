@@ -82,7 +82,11 @@ WG_ARGS_BEGIN
 #endif
 WG_ARGS_END
 
+#if KI_HWMATH
+float3 kf_opq3(float3 x) { return x; }   // a1 (Fast): no rounding barriers (each use is a product rounded as HIP rounds it)
+#else
 float3 kf_opq3(float3 x) { return asfloat(asuint(x) ^ kf_opq_z_); }
+#endif
 
 #if !KI_HWMATH && !defined(KI_EXACT_S)
 #define KI_TILED_PACKED_S 1

@@ -50,7 +50,7 @@
 // @wg-kernel k_out_pixel_c_direct co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 rs=direct defines=KO_COMPACT=1,WG_DIRECT_TEXTURES=1
 // @wg-kernel k_out_pixel_direct co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 rs=direct defines=KO_COMPACT=0,WG_DIRECT_TEXTURES=1
 // The __a2 forms: the opt-in close approximation a2 (runtime option k_approx=a2, never the default): divisions on
-// v_rcp_f32 with one quotient correction, two reciprocals without their Newton step, every opaque barrier kept
+// v_rcp_f32 with one quotient correction, two reciprocals without their Newton step, no rounding barriers
 // (hlsl/k_out.hlsli KO_APPROX); not byte-identical to HIP.
 // @wg-kernel k_out_color__a2 co=k_io.co entry=k_out_color block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 defines=KO_APPROX=1
 // @wg-kernel k_out_pixel_c__a2 co=k_io.co entry=k_out_pixel_c block=128 wave=64 args=s312:p4.b12.x24.b52.x12.b24.x4.p4.x8.p4.b8.p2.b56 defines=KO_COMPACT=1,KO_APPROX=1
@@ -482,7 +482,7 @@ WG_KERNEL(k_out_pixel_c)
                 [unroll] for (int s = 0; s < 4; ++s) Hl[s] = lin[s] * ko_rcp_output_bounded(lin[s] + 1.0f);
         }
         [branch] if (!near) {
-            [loop] for (int s = 0; s < 4 + (int)ko_z; ++s) {
+            [loop] for (int s = 0; s < 4 + (int)ko_zo; ++s) {
                 const float lin = rho * kof(ellv[s] * kio_decode(ellv[s]));
                 Hl[s] = lin * kio_encode(lin);
             }
@@ -713,7 +713,7 @@ WG_KERNEL(k_out_pixel_c)
             Cog = kinv * kof(Coo * d);
             Cgg = kinv * kof(Cgo * d);
         }
-        const float R = (Yg + Cog) - Cgg, G = Cgg + mad(Cog, kof(0.0f), Yg), B = (Yg - Cog) - Cgg;
+        const float R = (Yg + Cog) - Cgg, G = Cgg + mad(Cog, ko_zero(), Yg), B = (Yg - Cog) - Cgg;
 #if defined(WG_DIRECT_TEXTURES)
         ko_store_out(x, y, R, G, B, cbar3);
 #else

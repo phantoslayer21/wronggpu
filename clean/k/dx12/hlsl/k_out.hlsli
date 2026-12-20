@@ -54,18 +54,26 @@ WG_ARGS_END
 #endif
 // KO_APPROX 1: CLOSE-APPROXIMATION variant a2 (runtime option k_approx=a2; opt-in, never the default): ko_div is
 // v_rcp_f32 times the dividend plus one correction of the quotient from its exact residual (q + r (a - b q), two fma)
-// instead of the exact division, and ko_div_axis and ko_rcp_refined drop their Newton step. ko_rcp_output_bounded and
-// every opaque barrier (kof, koh, kp_opq, the conversion input) stay: without them, measured, one-FP16-ulp differences
-// of mid-range intermediates reach outputs near zero (a few at 4 ulp). Not byte-identical; measured on the port-check
-// output family (6 seeds, plain and special-value inputs): every FP16 output within 1 ulp of exact, about 1e-5 of the
-// values differ.
-#define ko_z (wg_grid_ >> 31)
+// instead of the exact division, and ko_div_axis and ko_rcp_refined drop their Newton step; the rounding barriers
+// (kof, koh, kp_opq, the conversion input: ko_z below) are gone too, so the driver may fuse and regroup. Not
+// byte-identical to HIP and judged by image quality against the exact path; kod, ko_zero and ko_zo stay opaque.
+// ko_zo is always opaque; ko_z (the rounding barriers: each product and FP16 step rounded as HIP rounds it) is the
+// literal 0 in the a2 forms, which lets the driver fuse and regroup there (Fast: not byte-identical anyway)
+#define ko_zo (wg_grid_ >> 31)
+#if KO_APPROX
+#define ko_z 0u
+#else
+#define ko_z ko_zo
+#endif
+// an FP32 zero the driver cannot fold: 0 x stays an operation (NaN for inf x), in every form
+float ko_zero() { return asfloat(ko_zo); }
 #if KO_FAST_VALU
 float kof(float x) { return x; }
 #else
 float kof(float x) { return asfloat(asuint(x) ^ ko_z); }
 #endif
-double kod(double x) { uint lo, hi; asuint(x, lo, hi); return asdouble(lo ^ ko_z, hi); }
+// kod stays opaque in every form: kd_exp2's (y + mg) - mg is rint(y) only while the driver cannot fold it
+double kod(double x) { uint lo, hi; asuint(x, lo, hi); return asdouble(lo ^ ko_zo, hi); }
 #if KO_FAST_VALU
 half koh(half x) { return x; }
 #else
@@ -489,7 +497,7 @@ void ko_nearest(int ix, int iy, out int odx, out int ody)
 void kio_ycocg(float R, float G, float B, out float Y, out float Co, out float Cg)
 {
     Y = (0.25f * R + 0.5f * G) + 0.25f * B;
-    Co = mad(R, 0.5f, kof(0.0f) * G) - 0.5f * B;   // the zero opaque: 0 G stays an operation (NaN for inf G)
+    Co = mad(R, 0.5f, ko_zero() * G) - 0.5f * B;   // the zero opaque: 0 G stays an operation (NaN for inf G)
     Cg = (0.5f * G - 0.25f * R) - 0.25f * B;
 }
 float kio_luma_fma(float R, float G, float B) { return mad(B, 0.25f, mad(R, 0.25f, 0.5f * G)); }
