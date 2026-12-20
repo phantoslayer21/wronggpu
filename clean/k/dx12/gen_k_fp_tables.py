@@ -83,7 +83,10 @@ def main(out_path):
            "#pragma once\n\n",
            "// KfExpTab: 2^(j/64), j = -32 .. 32, hi + lo\n", arr("KF_EXP_H", exp_h), arr("KF_EXP_L", exp_l),
            "// KfLogTab: inv_j = RN32(1 / (1 + j/128)), -log2(inv_j) as hi + lo, j = -32 .. 64\n",
-           arr("KF_LOG_INV", log_inv), arr("KF_LOG_H", log_h), arr("KF_LOG_L", log_l), "\n",
+           arr("KF_LOG_INV", log_inv), arr("KF_LOG_H", log_h), arr("KF_LOG_L", log_l),
+           "static const uint4 KF_LOG_TAB[97] = {\n    " + ",\n    ".join(
+               f"uint4(0x{log_inv[i]:08X}u, 0x{log_h[i]:08X}u, 0x{log_l[i]:08X}u, 0u)" for i in range(97)
+           ) + "\n};\n\n",
            "// binary64 constants of kd_log_core / kd_log / kd_log2 / kd_exp2 (k_fp.h; folded there at compile time)\n",
            dconst("KD_LN2", 0.6931471805599453094), dconst("KD_INV_LN2", 1.4426950408889634074),
            dconst("KD_SQRT2", 1.4142135623730951), dconst("KD_INV23", 1.0 / 23.0)]

@@ -43,6 +43,15 @@ static float kf_nz_;                           // -0.0 ^ the opaque zero: -0.0 a
 float kf_opq(float x) { return asfloat(asuint(x) ^ kf_opq_z_); }
 float2 kf_opq2(float2 x) { return asfloat(asuint(x) ^ kf_opq_z_); }
 float4 kf_opq4(float4 x) { return asfloat(asuint(x) ^ kf_opq_z_); }
+// kf_rb* (rounding barriers of the input stage: a product rounded as HIP rounds it, never a guard of a special value or
+// of an error-free transformation) are kf_opq* in the exact forms and nothing in the a1 forms (KI_HWMATH, Fast)
+#if defined(KI_HWMATH) && KI_HWMATH
+float kf_rb(float x) { return x; }
+float4 kf_rb4(float4 x) { return x; }
+#else
+float kf_rb(float x) { return kf_opq(x); }
+float4 kf_rb4(float4 x) { return kf_opq4(x); }
+#endif
 // A product rounded as its own instruction: kf_pm(a, b) = RN(a b) = fma(a, b, -0.0 ^ opaque zero) bit for bit (the exact
 // product plus -0.0 rounds once: a zero product keeps its sign, NaN / infinities / FTZ as the multiply), the addend
 // unknown to the compiler: no fusion into a following addition, no regrouping. One v_fma_f32 with the SGPR addend instead
@@ -50,6 +59,18 @@ float4 kf_opq4(float4 x) { return asfloat(asuint(x) ^ kf_opq_z_); }
 #ifndef KF_PM
 #define KF_PM 1
 #endif
+// kf_pmx: the same opaque product in every form, for the correctly rounded double-word routines below (an error-free
+// product and the terms the Ziv test relies on): a1 keeps them, only its plain rounding barriers go
+#if KF_PM
+float kf_pmx(float a, float b) { return mad(a, b, kf_nz_); }
+#else
+float kf_pmx(float a, float b) { return kf_opq(a * b); }
+#endif
+#if defined(KI_HWMATH) && KI_HWMATH  // a1 (Fast): plain products, the driver may fuse and regroup them
+float kf_pm(float a, float b) { return a * b; }
+float3 kf_pm3(float3 a, float3 b) { return a * b; }
+float4 kf_pm4(float4 a, float4 b) { return a * b; }
+#else
 #if KF_PM
 float kf_pm(float a, float b) { return mad(a, b, kf_nz_); }
 float3 kf_pm3(float3 a, float3 b) { return mad(a, b, (float3)kf_nz_); }
@@ -58,6 +79,7 @@ float4 kf_pm4(float4 a, float4 b) { return mad(a, b, (float4)kf_nz_); }
 float kf_pm(float a, float b) { return kf_opq(a * b); }
 float3 kf_pm3(float3 a, float3 b) { return asfloat(asuint(a * b) ^ kf_opq_z_); }
 float4 kf_pm4(float4 a, float4 b) { return kf_opq4(a * b); }
+#endif
 #endif
 
 // ---- elementary steps -----------------------------------------------------------------------------------------------
@@ -299,7 +321,7 @@ kf2 kf2_fast_two_sum(float a, float b)                                      // |
 }
 kf2 kf2_two_prod(float a, float b)
 {
-    const float p = kf_pm(a, b);
+    const float p = kf_pmx(a, b);
     return kf2_make(p, kf_fma(a, b, -p));
 }
 kf2 kf2_add(kf2 a, kf2 b)
@@ -341,7 +363,8 @@ kf2 kf2_log2(float x)
         e += 1;
     }
     const int j = (int)round((m - 1.0f) * 128.0f);                          // -32 .. 64
-    const float inv = asfloat(KF_LOG_INV[j + 32]);
+    const uint4 lt = KF_LOG_TAB[j + 32];
+    const float inv = asfloat(lt.x);
     const kf2 p = kf2_two_prod(m, inv);                                     // m inv = 1 + t exactly
     const kf2 t = kf2_two_sum(p.h - 1.0f, p.l);                             // p.h - 1 is exact
     // ln(1 + t) = t (1 - t/2 + t^2/3 - t^3 (1/4 - t/5 + t^2/6)), |t| < 0.0053
@@ -352,7 +375,7 @@ kf2 kf2_log2(float x)
     P = kf2_add(kf2_make(1.0f, 0.0f), kf2_mul(t, P));
     const kf2 ln1 = kf2_mul(t, P);
     kf2 r = kf2_mul(ln1, kf2_make(KF2_INV_LN2_H, KF2_INV_LN2_L));
-    r = kf2_add(r, kf2_make(asfloat(KF_LOG_H[j + 32]), asfloat(KF_LOG_L[j + 32])));
+    r = kf2_add(r, kf2_make(asfloat(lt.y), asfloat(lt.z)));
     return kf2_add(kf2_make((float)e, 0.0f), r);
 }
 
@@ -366,8 +389,8 @@ kf2 kf2_exp2(float y)
     const kf2 x = kf2_mul(kf2_make(r, 0.0f), kf2_make(KF2_LN2_H, KF2_LN2_L));   // |x| < 0.0055
     // e^x = 1 + x + x^2/2 + x^3/6 + x^4/24 + x^5/120; HIP's order ((xh xh) xh) poly, each product rounded
     const float xh = x.h;
-    const float x2 = kf_pm(xh, xh), x3 = kf_pm(x2, xh);
-    const float tail = kf_pm(x3, kf_fma(xh, kf_fma(xh, KF_1_120, KF_1_24), KF_SIXTH));   // not fused into q.h + tail
+    const float x2 = kf_pmx(xh, xh), x3 = kf_pmx(x2, xh);
+    const float tail = kf_pmx(x3, kf_fma(xh, kf_fma(xh, KF_1_120, KF_1_24), KF_SIXTH));   // not fused into q.h + tail
     kf2 q = kf2_two_prod(xh, xh);
     q.h = q.h * 0.5f;
     q.l = kf_fma(xh, x.l, q.l * 0.5f);

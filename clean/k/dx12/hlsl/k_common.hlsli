@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Model K network helpers for the D3D12 ports: the HLSL counterpart of clean/k/kernels/k_common.h (WrongGPU's own code),
 // with the same names (wgk_*) and the same bits as the HIP kernels built from it (gfx1201, k_block.co: WGK_PAIR_CVT = 1,
-// WGK_ASM_CLAMP = 1, FP32 accumulation; the FP16-accumulating KAcc<true> forms are not ported).
+// WGK_ASM_CLAMP = 1, FP32 accumulation; KAcc<true>'s FP16-accumulating product is wgk_mma16, for the Fast __h kernels).
 //
 // Include AFTER the kernel's WG_ARGS_END: the opaque zero below reads the runtime constant wg_grid_.
 //
@@ -32,8 +32,15 @@
 // pair (x 0x10001): with the plain 0 / 1 value the driver proved the high half's xor zero and dropped it (then fused
 // that half's multiply and add into v_pk_fma_f16).
 uint wgk_zero() { return wg_grid_ >> 31; }
+#if defined(KB_F16) && KB_F16
+// the Fast FP16-accumulating forms (KB_F16; never Exact) round as the driver chooses: no barriers there (vkd3d-proton /
+// ACO keeps the operations apart anyway: the same Fast output, measured, with fewer instructions)
+uint wgk_opq(uint v) { return v; }
+uint4 wgk_opq4(uint4 v) { return v; }
+#else
 uint wgk_opq(uint v) { return v ^ (wgk_zero() * 0x10001u); }
 uint4 wgk_opq4(uint4 v) { return v ^ (wgk_zero() * 0x10001u); }
+#endif
 half2 wgk_h2(uint u) { return asfloat16(uint16_t2((uint16_t)(u & 0xffffu), (uint16_t)(u >> 16))); }
 uint wgk_u(half2 h) { uint16_t2 v = asuint16(h); return (uint)v.x | ((uint)v.y << 16); }
 half2 wgk_c2(uint h) { return wgk_h2((h & 0xffffu) * 0x10001u); }   // splatted FP16 constant (bits; no cast rounding)
@@ -45,7 +52,12 @@ half2 wgk_c2(uint h) { return wgk_h2((h & 0xffffu) * 0x10001u); }   // splatted 
 // feed its result straight into an FP16 -> FP32 conversion: the driver folds an FP16 fma followed by the conversion into
 // one v_fma_mix_f32 with no FP16 rounding in between (that is why wgk_sumsq8 keeps the multiply + xor).
 half2 wgk_nz2() { return wgk_h2(0x80008000u ^ (wgk_zero() * 0x10001u)); }
+#if WGK_FUSE
+// Fast __h forms: a plain product, so the driver may fuse it into the next add (Fast is judged on image quality, not bytes)
+half2 wgk_fm(half2 a, half2 b) { return a * b; }
+#else
 half2 wgk_fm(half2 a, half2 b) { return mad(a, b, wgk_nz2()); }
+#endif
 // FP16 element i (0..7) of a fragment, as bits / as FP32 (exact)
 uint wgk_el(uint4 v, uint i) { return (v[i >> 1] >> ((i & 1u) * 16u)) & 0xffffu; }
 float wgk_elf(uint4 v, uint i) { return f16tof32(wgk_el(v, i)); }
@@ -73,13 +85,48 @@ uint wgk_pin(uint v) { return WaveActiveBitOr(v & wgk_zero()); }
 // DXC writes base + (lane << 4) + c as (base & ~15) + (lane << 4 | c), and ACO does not take that as 16-byte aligned
 // (RADV, measured: +6 .. +16 % instructions in k_stage2_d1 / e1 / e0 / d0_hp and k_stage_e2 / d2, the loads split).
 // ((base & ~15) + (off & ~15) is no remedy: DXC folds the second mask away, the DXIL is that of 2.) 0: none.
+// KB_LD16 (the weight and bias loads of k_block.hlsli, wgk_ld8w / wgk_ld16c): 1 = as a 16-byte index (wgk_ld16); 0 = the
+// form above. Only these loads: the operand loads as well measured no faster on RADV.
+#ifndef KB_LD16
+#define KB_LD16 0
+#endif
 #if KB_LD_A16 == 2
 uint4 wgk_ld128_a16(uint base, uint off) { return wg_mem.Load4((base & ~15u) + off); }
 #else
 uint4 wgk_ld128_a16(uint base, uint off) { return wg_mem.Load4((base + off) & (KB_LD_A16 ? ~15u : ~0u)); }
 #endif
 uint4 wgk_ld8(uint base, uint off_h) { return wgk_ld128_a16(base, off_h * 2u); }
-void wgk_st8(uint base, uint off_h, uint4 v) { wg_st128(base, off_h * 2u, v); }
+
+// The index form (KB_LD16): base and the runtime part of the offset as 16-byte indices, shifted up last, and the
+// compile-time part (a multiple of 16 bytes) added after the shift: one add of an aligned address and a constant per
+// load instead of add, mask and shift on the byte address. wgk_zero() hides the base's index; with the plain base the
+// driver folds (x >> 4) << 4 back into a mask.
+uint4 wgk_ld16(uint base, uint dyn_b, uint lit_b)
+{
+    return wg_mem.Load4(((((base >> 4) + wgk_zero()) + (dyn_b >> 4)) << 4) + lit_b);
+}
+
+// wgk_ld128_a16 with its byte offset split into the runtime part and the compile-time part (both multiples of 16 bytes).
+uint4 wgk_ld16c(uint base, uint dyn_b, uint lit_b)
+{
+#if KB_LD16
+    return wgk_ld16(base, dyn_b, lit_b);
+#else
+    return wgk_ld128_a16(base, dyn_b + lit_b);
+#endif
+}
+
+// wgk_ld8 with its offset split the same way (in halfs, both multiples of 8).
+uint4 wgk_ld8w(uint base, uint dyn_h, uint lit_h)
+{
+#if KB_LD16
+    return wgk_ld16(base, dyn_h * 2u, lit_h * 2u);
+#else
+    return wgk_ld8(base, dyn_h + lit_h);
+#endif
+}
+
+void wgk_st8(uint base, uint off_h, uint4 v) { wg_mem.Store4((base + off_h * 2u) & (KB_LD_A16 ? ~15u : ~0u), v); }
 uint4 wgk_zero8() { return uint4(0u, 0u, 0u, 0u); }
 v8f wgk_zero8f() { return wg_splat(0.0f); }
 
@@ -100,6 +147,9 @@ v8f wgk_widen8(uint4 a)
 
 // D = A x B + C, 16x16x16, FP16 A / B, FP32 accumulation (v_wmma_f32_16x16x16_f16; HIP KAcc<false>::mma).
 v8f wgk_mma(uint4 a, uint4 b, v8f c) { return wg_wmma_f16(a, b, c); }
+// D = A x B + C with an FP16 accumulator (v_wmma_f16_16x16x16_f16; HIP KAcc<true>::mma, wgk_wmma16): the FP16-accumulating
+// product classes of the Fast stage forms (k_block.hlsli KB_F16). Not bit-exact to the FP32 form.
+uint4 wgk_mma16(uint4 a, uint4 b, uint4 c) { return wg_wmma_f16f16(a, b, c); }
 
 // ---- exact FP16 elementwise operations (one IEEE FP16 operation each; result through the opaque zero) ----------------
 uint4 wgk_add8(uint4 a, uint4 b)
@@ -199,11 +249,16 @@ uint wgk_act2(uint xu)
 {
     const half2 x = wgk_h2(xu);
     const half2 t = min(max(x, wgk_c2(WGK_H_M2)), wgk_c2(WGK_H_2));
+#if WGK_FUSE
+    const half2 p = mad(wgk_c2(WGK_ACT_B | 0x8000u), abs(t), wgk_c2(WGK_ACT_A));
+    const half2 q = mad(t, p, wgk_c2(WGK_H_HALF));
+#else
     const half2 at = abs(t);
     const half2 bt = wgk_fm(wgk_c2(WGK_ACT_B), at);   // the two products that feed an addition, and the result: the
     const half2 p = wgk_c2(WGK_ACT_A) - bt;           // exact fma form; a - b|t| feeds a multiply and 0.5 + t p the last
     const half2 tp = wgk_fm(t, p);                    // multiply: an addition cannot be fused into those (as wgk_act2n)
     const half2 q = wgk_c2(WGK_H_HALF) + tp;
+#endif
     return wgk_u(wgk_fm(x, q));
 }
 uint4 wgk_act8(uint4 x)
@@ -217,11 +272,16 @@ uint wgk_act2n(uint xu)
 {
     const half2 x = wgk_h2(xu);
     const half2 t = min(max(x, wgk_c2(WGK_H_M2)), wgk_c2(WGK_H_2));
+#if WGK_FUSE
+    const half2 p = mad(wgk_c2(WGK_ACT_B | 0x8000u), abs(t), wgk_c2(WGK_ACT_A));
+    const half2 q = mad(t, p, wgk_c2(WGK_H_HALF));
+#else
     const half2 at = abs(t);
     const half2 bt = wgk_fm(wgk_c2(WGK_ACT_B), at);
     const half2 p = wgk_c2(WGK_ACT_A) - bt;
     const half2 tp = wgk_fm(t, p);
     const half2 q = wgk_c2(WGK_H_HALF) + tp;
+#endif
     return wgk_u(x * q);
 }
 uint4 wgk_act8n(uint4 x)
@@ -251,15 +311,27 @@ void wgk_softmax_weights(uint4 gg[4], out uint4 pa[4])
 // FP16 squares, then v_fma_mix_f32 x2_half * 1 + ss = the FP32 addition of the exact FP16 value).
 float wgk_sumsq8(uint4 x, float ss)
 {
+#if WGK_FUSE
+    // Fast __h forms: the FP32 square of each FP16 channel (exact) fused into the sum
+    [unroll] for (uint j = 0; j < 8u; ++j) { const float c = wgk_elf(x, j); ss = mad(c, c, ss); }
+#else
     const uint4 q = wgk_mul8x(x, x);
     [unroll] for (uint j = 0; j < 8u; ++j) ss = ss + wgk_elf(q, j);
+#endif
     return ss;
 }
 
 // Mirror about the edge token, edge not repeated (spec 41): -1 -> 1, n -> n - 2; repeated for far positions (HIP
 // wgk_mirror; branchless: for 0 <= p < n the general formula gives p, and n = 1 gives 0).
+// The Fast forms (KB_F16) take a remainder-free form for maps of 9 or more tokens, where the block callers stay within
+// -(n - 1) <= p <= 2(n - 1) (window overhang at most 7 fine / 3 coarse tokens) and it gives the same token. n is
+// uniform, so it is a scalar branch. Exact keeps one form: there the branch did not pay on the card.
 int wgk_mirror(int p, int n)
 {
+#if defined(KB_F16) && KB_F16
+    [branch] if (n >= 9)
+        return p < 0 ? -p : (p < n ? p : 2 * (n - 1) - p);
+#endif
     const int per = max(2 * (n - 1), 1);
     int r = p % per;
     r = select(r < 0, r + per, r);

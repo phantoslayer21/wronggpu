@@ -24,6 +24,14 @@
 //     rounding, wrong where the product is an FP16 midpoint); never shipped.
 #pragma once
 
+// WGK_FUSE: the Fast FP16 block forms (KB_F16 set without KB_F8: the __h kernels) let the compiler fuse their maths
+// (here, k_common.hlsli, k_block.hlsli); Fast is judged on image quality, not bytes. The exact and FP8 (__q) forms keep their bits.
+#if defined(KB_F16) && KB_F16 && !(defined(KB_F8) && KB_F8)
+#define WGK_FUSE 1
+#else
+#define WGK_FUSE 0
+#endif
+
 #ifndef K_SMX
 #define K_SMX 2
 #endif
@@ -56,7 +64,9 @@ uint4 k_smx_weights8(float w[8], float inv)
     [unroll] for (uint j = 0; j < 8u; ++j) {
         const float p = w[j] * inv;
         const float e = mad(w[j], inv, -p);   // exact: w inv = p + e
-#if K_SMX >= 2 && K_SMX_MUT
+#if WGK_FUSE
+        ro.v[j] = p;   // Fast __h forms: the FP32 product, rounded once more by the conversion
+#elif K_SMX >= 2 && K_SMX_MUT
         ro.v[j] = p;
 #elif K_SMX >= 2
         ro.v[j] = p + e;
