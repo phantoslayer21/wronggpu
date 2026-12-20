@@ -32,4 +32,23 @@ void k_filter_table(int level, int theta, uint16_t* out);
 // NaN a quiet NaN (sign kept).
 uint16_t k_f32_to_f16_trunc(float x);
 
+// Fast filter-table overrides (option k_ft=<preset>; defaults match spec 43 sec 7).
+struct KFilterTableParams {
+  float narrow_hi = 0.5f;
+  float narrow_lo = 0.1f;
+  float narrow_lo_tight = 0.08f;
+  float wide_hi = 2.1f;
+  float wide_lo = 0.17f;
+  float theta_floor = 0.0f;      // > 0 applies lo = vmax(theta_floor, lo); M = vmax(lo, M) (0.2f == theta=0)
+  float f2_floor = 0.5f;         // > 0 applies F2 bright-pixel floor
+  bool f2_keep_narrow = false;   // if true, F2 does not disable narrow when F1 is set
+  int level_offset = 0;          // added to k_filter_level (clamped to 0..7)
+};
+
+// Named k_ft preset lookup (false if unknown or empty).
+bool k_filter_table_preset(const char* name, KFilterTableParams* out);
+
+// Generate one level (0..7) with tuned parameters; k_filter_table() stays untouched for Exact and plain Fast.
+void k_filter_table_tuned(int level, const KFilterTableParams& p, uint16_t* out);
+
 }  // namespace wgrt

@@ -12,6 +12,18 @@ bit; the HIP kernel stays the reference. The ports are built only with `--model-
 | `hlsl/*.hlsli` | headers shared by the K ports (included with `clean/dx12/hlsl`) |
 | `k_port_check.py` | the byte-for-byte check of a family of ports against HIP, below |
 
+On native D3D12, `k_mode=fast` defaults to `k_h16=e1,e0,d0,d1,e2,d2,e3,d3` and `k_f8=e1,e0,d0,d1,e2,d2,e3,d3`. Use
+`k_h16=<stages>` or `k_f8=<stages>` to replace a list, or `none` / empty to disable.
+The `__h` kernels accumulate the matrix product classes of HIP's `network=fused16` in FP16. The merge keeps FP32.
+The softmax stages keep the driver-selected softmax weights form, and `e3` and `d3` keep two wave groups.
+
+`k_f8=<stages>` selects the `__q` forms for stages also selected by `k_h16`. In `e1,e0,d0`,
+FP8 covers token mixing and the MLP. In `d1,e2,d2,e3,d3`, FP8 covers the MLP only. The FP8 kernels use the runtime's
+`KF8Params` for weights, FP32 biases, and scales. Their FP8 residuals round in FP32 before conversion to FP16.
+The runtime requires both softmax forms of each selected precision and falls back for that stage if a form is absent.
+The create note gives the effective stage lists. The port checks and the create-time softmax self-check use the
+original kernels.
+
 A HIP kernel that takes a struct with pointers inside by value declares that argument as `s<N>:<fields>`
 (`clean/runtime/struct_args.h`): the hybrid and the native device turn each pointer into an arena offset and pass the
 other bytes as they are.
@@ -85,7 +97,9 @@ cases match, else the `__rodd` ports when theirs all do (kernels line `smx=rodd(
 
 Before that, native create prepares every kernel the context can select (`Device::prepare`: the shader loaded, its
 SHA-256 checked against the manifest, its pipeline compiled), the fixed-weight stages e0, e1 and d0 included: a missing
-or corrupt shader fails create in one line naming it, not the first frame.
+or corrupt shader fails create in one line naming it, not the first frame. Two defaults fall back instead (`k_split_wide`'s
+phase kernels and `k_stage2_e0_mr`, below): a kernel the manifest lacks still fails create, but a pipeline of theirs that fails
+to prepare (refused, or its shader file missing or damaged) gives the one-launch kernel, with a note.
 
 The reference is bound to its sources: `k_smx_selfcheck.h` records `kSourceDigest`, the SHA-256 of the self-check
 kernels' `@wg-kernel` lines, their sources' include closure, the runtime regions marked `SMX-SELFCHECK-SOURCE` (the cases,
@@ -130,6 +144,27 @@ device: a value other than `m` or `off` fails create there too.
 If the create-time self-check fails on the split form of stage m, create does not refuse: stage m takes the one launch,
 the self-check runs again on that path, and one note of create says so (the output is the same). Create refuses only
 when the one-launch path fails the self-check too. The developer hook `k_smx_test=split_fail` forces the first failure.
+
+## Phase-split stages e4 and d4 (runtime option `k_split_wide`, native D3D12 device)
+
+`kernels/k_block_split_wide.hlsl` splits the NG = 4 wide stages e4 and d4 (`k_stagew4_e4`, `k_stagew4_d4`: 15 to 24 windows at
+1440p output, one 16-wave workgroup each) into launches over many more small workgroups: attention (one per window and head;
+`__rodd` twin), Wo (window and output tile), W1 (window and two hidden tiles), W2 (window and output tile) and, in e4, the
+2x2 merge (window and merge tile, one wave); d4 starts with its expand (window and four expand tiles). Every accumulator is
+the same WMMA chain as in the one launch and every FP16 value handed between the launches is the one it keeps in LDS or
+registers, so the output bytes are the same. Default on the native D3D12 device (`k_split_wide=e4,d4`; `k_split_wide=off`: the
+one launches; `e4` or `d4` alone: that stage; other devices: the one launch). The runtime redirects `k_stagew4_e4` and
+`k_stagew4_d4` (+ `__rodd`) in `KRuntime::launch`, so the create-time self-check runs the split form for its NG = 4 cases
+against the unchanged HIP reference hashes (kernels line `split_wide=e4,d4`); a stage with more than 24 windows
+(`k_stagew2_e4`, `k_stagew2_d4`: 4K output and some ultrawide frames) keeps its one launch. If the self-check fails on the split
+form, create retries it with the stages on their one launches (then, as for `k_split`, without the stage m split) and, when a
+retry passes, keeps that form and says so in one note of create; when every retry fails, create refuses. With
+`k_split_wide` unset, a phase kernel that fails to prepare (the driver rejects its pipeline, or its shader file is missing or
+damaged) sends only its stage back to the one launch, with a note; with the
+option set it refuses create. Also with it unset, a phase port with another argument signature refuses create before any
+kernel is prepared (as a phase port the manifest lacks does, set or unset). A split scratch that cannot be allocated refuses create (`k_split_wide=off` is the way back).
+The scratch (3 MiB per context) is allocated at create. `k_split_wide_test=order` (developer builds) launches W2 before W1 so a card run can show the
+split ran.
 
 ## Close approximations (runtime option `k_approx`, opt-in)
 

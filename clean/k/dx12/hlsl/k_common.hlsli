@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Model K network helpers for the D3D12 ports: the HLSL counterpart of clean/k/kernels/k_common.h (WrongGPU's own code),
 // with the same names (wgk_*) and the same bits as the HIP kernels built from it (gfx1201, k_block.co: WGK_PAIR_CVT = 1,
-// WGK_ASM_CLAMP = 1, FP32 accumulation; the FP16-accumulating KAcc<true> forms are not ported).
+// WGK_ASM_CLAMP = 1, FP32 accumulation; KAcc<true>'s FP16-accumulating product is wgk_mma16, for the Fast __h kernels).
 //
 // Include AFTER the kernel's WG_ARGS_END: the opaque zero below reads the runtime constant wg_grid_.
 //
@@ -73,13 +73,48 @@ uint wgk_pin(uint v) { return WaveActiveBitOr(v & wgk_zero()); }
 // DXC writes base + (lane << 4) + c as (base & ~15) + (lane << 4 | c), and ACO does not take that as 16-byte aligned
 // (RADV, measured: +6 .. +16 % instructions in k_stage2_d1 / e1 / e0 / d0_hp and k_stage_e2 / d2, the loads split).
 // ((base & ~15) + (off & ~15) is no remedy: DXC folds the second mask away, the DXIL is that of 2.) 0: none.
+// KB_LD16 (the weight and bias loads of k_block.hlsli, wgk_ld8w / wgk_ld16c): 1 = as a 16-byte index (wgk_ld16); 0 = the
+// form above. Only these loads: the operand loads as well measured no faster on RADV.
+#ifndef KB_LD16
+#define KB_LD16 0
+#endif
 #if KB_LD_A16 == 2
 uint4 wgk_ld128_a16(uint base, uint off) { return wg_mem.Load4((base & ~15u) + off); }
 #else
 uint4 wgk_ld128_a16(uint base, uint off) { return wg_mem.Load4((base + off) & (KB_LD_A16 ? ~15u : ~0u)); }
 #endif
 uint4 wgk_ld8(uint base, uint off_h) { return wgk_ld128_a16(base, off_h * 2u); }
-void wgk_st8(uint base, uint off_h, uint4 v) { wg_st128(base, off_h * 2u, v); }
+
+// The index form (KB_LD16): base and the runtime part of the offset as 16-byte indices, shifted up last, and the
+// compile-time part (a multiple of 16 bytes) added after the shift: one add of an aligned address and a constant per
+// load instead of add, mask and shift on the byte address. wgk_zero() hides the base's index; with the plain base the
+// driver folds (x >> 4) << 4 back into a mask.
+uint4 wgk_ld16(uint base, uint dyn_b, uint lit_b)
+{
+    return wg_mem.Load4(((((base >> 4) + wgk_zero()) + (dyn_b >> 4)) << 4) + lit_b);
+}
+
+// wgk_ld128_a16 with its byte offset split into the runtime part and the compile-time part (both multiples of 16 bytes).
+uint4 wgk_ld16c(uint base, uint dyn_b, uint lit_b)
+{
+#if KB_LD16
+    return wgk_ld16(base, dyn_b, lit_b);
+#else
+    return wgk_ld128_a16(base, dyn_b + lit_b);
+#endif
+}
+
+// wgk_ld8 with its offset split the same way (in halfs, both multiples of 8).
+uint4 wgk_ld8w(uint base, uint dyn_h, uint lit_h)
+{
+#if KB_LD16
+    return wgk_ld16(base, dyn_h * 2u, lit_h * 2u);
+#else
+    return wgk_ld8(base, dyn_h + lit_h);
+#endif
+}
+
+void wgk_st8(uint base, uint off_h, uint4 v) { wg_mem.Store4((base + off_h * 2u) & (KB_LD_A16 ? ~15u : ~0u), v); }
 uint4 wgk_zero8() { return uint4(0u, 0u, 0u, 0u); }
 v8f wgk_zero8f() { return wg_splat(0.0f); }
 
@@ -100,6 +135,9 @@ v8f wgk_widen8(uint4 a)
 
 // D = A x B + C, 16x16x16, FP16 A / B, FP32 accumulation (v_wmma_f32_16x16x16_f16; HIP KAcc<false>::mma).
 v8f wgk_mma(uint4 a, uint4 b, v8f c) { return wg_wmma_f16(a, b, c); }
+// D = A x B + C with an FP16 accumulator (v_wmma_f16_16x16x16_f16; HIP KAcc<true>::mma, wgk_wmma16): the FP16-accumulating
+// product classes of the Fast stage forms (k_block.hlsli KB_F16). Not bit-exact to the FP32 form.
+uint4 wgk_mma16(uint4 a, uint4 b, uint4 c) { return wg_wmma_f16f16(a, b, c); }
 
 // ---- exact FP16 elementwise operations (one IEEE FP16 operation each; result through the opaque zero) ----------------
 uint4 wgk_add8(uint4 a, uint4 b)

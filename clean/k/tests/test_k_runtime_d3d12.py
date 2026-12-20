@@ -373,13 +373,34 @@ class TestKRuntimeD3D12(unittest.TestCase):
                 finally:
                     shutil.rmtree(tmp, ignore_errors=True)
 
-    def expect_fallback_trace(self, on_dx, big, split):
+    @staticmethod
+    def wide_trace_problems(on_dx, big, wide, rodd):
+        """The e4 / d4 launches of a frame trace (k_split_wide). Above 24 windows (4K Performance: big) they are the NG = 2 one
+        launches in every case. Otherwise with k_split_wide on (the default) the phases: e4 attn, wo, w1, w2, merge and d4
+        expand, attn, wo, w1, w2, the attention phase as __rodd (rodd) or in its mix form, and none of the one launches
+        k_stagew4_e4 / _d4 (+ __rodd); with k_split_wide=off the NG = 4 one launches (__rodd or mix) and no k_split_e4_* /
+        k_split_d4_* phase. Returns what is wrong (a list of strings, empty when the trace is as expected)."""
+        sfx, other = ("__rodd", "") if rodd else ("", "__rodd")
+        if big or not wide:
+            ng, ng_other = ("k_stagew2_", "k_stagew4_") if big else ("k_stagew4_", "k_stagew2_")
+            want, never = [ng + e + sfx for e in ("e4", "d4")], [ng + e + other for e in ("e4", "d4")]
+            never += [ng_other + e + f for e in ("e4", "d4") for f in ("", "__rodd")]
+            never += [k for k in on_dx if k.startswith(("k_split_e4_", "k_split_d4_"))]
+        else:
+            want = ["k_split_e4_attn" + sfx, "k_split_d4_attn" + sfx]
+            want += ["k_split_%s_%s" % (st, ph) for st, phs in (("e4", ("wo", "w1", "w2", "merge")),
+                                                                ("d4", ("expand", "wo", "w1", "w2"))) for ph in phs]
+            never = ["k_split_e4_attn" + other, "k_split_d4_attn" + other]
+            never += [k for k in on_dx if k.startswith(("k_stagew4_e4", "k_stagew4_d4", "k_stagew2_e4", "k_stagew2_d4"))]
+        return ["missing " + k for k in want if not on_dx.get(k)] + ["unexpected " + k for k in never if on_dx.get(k)]
+
+    def expect_fallback_trace(self, on_dx, big, split, wide=True):
         """The softmax stages of the forced fallback ran their __rodd ports on D3D12 and no mix form did. Stage m runs as
         its phase launches with k_split=m (the default) and as k_stagew4_m[__rodd] with k_split=off. The phases
         k_split_m_wo / w1 / w2 have no softmax: they are the same launches in both forms, so only the attention phase
-        has a mix form to forbid."""
-        ng = "k_stagew2_" if big else "k_stagew4_"
-        stages = ["k_stage_e2", "k_stagew2_e3", ng + "e4", ng + "d4", "k_stagew2_d3", "k_stage_d2", "k_stage_d1"]
+        has a mix form to forbid. e4 / d4: wide_trace_problems (phases by default at 1440p, one launches with
+        k_split_wide=off, the NG = 2 one launches at 4K)."""
+        stages = ["k_stage_e2", "k_stagew2_e3", "k_stagew2_d3", "k_stage_d2", "k_stage_d1"]
         if split:
             rodd, mix = ["k_split_m_attn__rodd", "k_split_m_wo", "k_split_m_w1", "k_split_m_w2"], ["k_split_m_attn"]
         else:
@@ -387,18 +408,21 @@ class TestKRuntimeD3D12(unittest.TestCase):
         self.assertEqual([k for k in stages if not on_dx.get(k + "__rodd")] + [k for k in rodd if not on_dx.get(k)], [],
                          on_dx)
         self.assertEqual([k for k in stages + mix if on_dx.get(k)], [], on_dx)
+        self.assertEqual(self.wide_trace_problems(on_dx, big, wide, True), [], on_dx)
 
-    def check_fallback_frames(self, frames, big, split=True, **size):
+    def check_fallback_frames(self, frames, big, split=True, wide=True, **size):
         """Forced fallback: the frames match HIP (raw outputs and intermediates) and every softmax stage ran its __rodd
-        port on D3D12, none its mix form (split: stage m's phase launches; else its one launch)."""
+        port on D3D12, none its mix form (split: stage m's phase launches; else its one launch; wide: e4 / d4 as phases
+        (default) or, with k_split_wide=off, their one launches)."""
         self.need_dev_build()
-        options = "k_smx_test=mix_fail" + ("" if split else ";k_split=off")
+        options = "k_smx_test=mix_fail" + ("" if split else ";k_split=off") + ("" if wide else ";k_split_wide=off")
         on_dx, _ = self.sequence(3, True, 0, True, frames, options, **size)
-        self.expect_fallback_trace(on_dx, big, split)
+        self.expect_fallback_trace(on_dx, big, split, wide)
 
     def test_native_fallback_frames_1440p_quality(self):
         self.check_fallback_frames(self.FRAMES_Q, False, **self.QUALITY)
         self.check_fallback_frames(self.FRAMES_Q, False, split=False, **self.QUALITY)
+        self.check_fallback_frames(self.FRAMES_Q, False, wide=False, **self.QUALITY)
 
     def test_native_fallback_frames_4k_performance(self):
         frames = [(1920, 1080, True, 1.0, 1.0), (1920, 1080, False, 1.0, 1.0)]
@@ -474,7 +498,8 @@ class TestKRuntimeD3D12(unittest.TestCase):
 
     def test_native_split_trace(self):
         """Stage m's launches on the native device: the phase launches with k_split=m (the default), k_stagew4_m with
-        k_split=off; with the developer hook k_smx_test=mix_fail the rounding is the round-to-odd port in both."""
+        k_split=off; with the developer hook k_smx_test=mix_fail the rounding is the round-to-odd port in both. Stages e4 and
+        d4: their phase launches by default, their one launches with k_split_wide=off (also with the hook)."""
         on = self.native_kernels("", self.FRAMES_Q, **self.QUALITY)
         phases = ["k_split_m_attn", "k_split_m_wo", "k_split_m_w1", "k_split_m_w2"]
         self.assertTrue(all(on.get(k) for k in phases), sorted(on))
@@ -482,10 +507,17 @@ class TestKRuntimeD3D12(unittest.TestCase):
         off = self.native_kernels("k_split=off", self.FRAMES_Q, **self.QUALITY)
         self.assertTrue(off.get("k_stagew4_m"), sorted(off))
         self.assertFalse([k for k in off if k.startswith("k_split_m_")], sorted(off))
+        # e4 / d4 (k_split_wide): the phases by default, the one launches with k_split_wide=off, mix form (no hook)
+        self.assertEqual(self.wide_trace_problems(on, False, True, False), [], sorted(on))
+        self.assertEqual(self.wide_trace_problems(off, False, True, False), [], sorted(off))
+        offw = self.native_kernels("k_split_wide=off", self.FRAMES_Q, **self.QUALITY)
+        self.assertEqual(self.wide_trace_problems(offw, False, False, False), [], sorted(offw))
         self.need_dev_build()
         self.expect_fallback_trace(self.native_kernels("k_smx_test=mix_fail", self.FRAMES_Q, **self.QUALITY), False, True)
         self.expect_fallback_trace(self.native_kernels("k_smx_test=mix_fail;k_split=off", self.FRAMES_Q, **self.QUALITY),
                                    False, False)
+        self.expect_fallback_trace(self.native_kernels("k_smx_test=mix_fail;k_split_wide=off", self.FRAMES_Q, **self.QUALITY),
+                                   False, True, wide=False)
 
     def test_native_k_split_refusals(self):
         """A k_split value other than m or off fails create on the native device in one line."""
@@ -742,6 +774,38 @@ def softmax_leg(mdir, map_path, options, build):
     notes = [n for n in rt.lib.wg_rt_notes(rt.rt).decode().split("\n") if n]
     print(json.dumps({"ok": True, "smx": smx[0] if smx else "", "notes": notes, "k_approx": approx[0] if approx else "",
                       "split": split[0] if split else "", "error": ""}))
+
+
+class TestWideTraceExpectations(unittest.TestCase):
+    """CPU only: the e4 / d4 trace assertion of the native tests (TestKRuntimeD3D12.wide_trace_problems) on synthetic traces."""
+    check = staticmethod(TestKRuntimeD3D12.wide_trace_problems)
+    E = ["wo", "w1", "w2", "merge"]
+    D = ["expand", "wo", "w1", "w2"]
+
+    def phases(self, rodd):
+        a = "attn__rodd" if rodd else "attn"
+        return {f"k_split_e4_{p}": 3 for p in self.E + [a]} | {f"k_split_d4_{p}": 3 for p in self.D + [a]}
+
+    def test_phases_are_the_default_at_1440p(self):
+        for rodd in (False, True):
+            self.assertEqual(self.check(self.phases(rodd), False, True, rodd), [])
+            self.assertEqual(self.check(self.phases(rodd), False, False, rodd) != [], True)   # k_split_wide=off: wrong trace
+        self.assertNotEqual(self.check(self.phases(False), False, True, True), [])          # mix attention where rodd is due
+        self.assertNotEqual(self.check({**self.phases(True), "k_stagew4_e4__rodd": 1}, False, True, True), [])
+
+    def test_one_launches_with_the_option_off_and_at_4k(self):
+        for rodd in (False, True):
+            s = "__rodd" if rodd else ""
+            one = {"k_stagew4_e4" + s: 3, "k_stagew4_d4" + s: 3}
+            self.assertEqual(self.check(one, False, False, rodd), [])
+            self.assertNotEqual(self.check(one, False, True, rodd), [])                      # the old expectation fails by default
+            big = {"k_stagew2_e4" + s: 3, "k_stagew2_d4" + s: 3}
+            for wide in (True, False):
+                self.assertEqual(self.check(big, True, wide, rodd), [])
+            self.assertNotEqual(self.check({**big, **self.phases(rodd)}, True, True, rodd), [])  # no phases in 4K frames
+            for f in ("", "__rodd"):   # a second window shape mixed in: an NG = 4 launch in a 4K trace, an NG = 2 one at 1440p
+                self.assertNotEqual(self.check({**big, "k_stagew4_e4" + f: 1}, True, True, rodd), [])
+                self.assertNotEqual(self.check({**one, "k_stagew2_e4" + f: 1}, False, False, rodd), [])
 
 
 if __name__ == "__main__":
