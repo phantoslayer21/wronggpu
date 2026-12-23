@@ -3,13 +3,14 @@
 reference.
 
 The legacy input kernels (kx/k_in_color_direct, then kx/k_in_reset or kx/k_in_base_direct) run on a frame outside the
-tiled guard: a render size above 0.68 x the output (DLAA), a jitter outside [-0.5, 0.5], or input_tiled=0. They write
+tiled guard: a render size above 0.68 x the output (DLAA; with k_approx=a1 a larger tile runs there instead), a jitter
+outside [-0.5, 0.5], or input_tiled=0. They write
 and read the intermediates cpre / cpre2, which a direct context must allocate like a buffer context (a null pointer is
 packed as arena offset 0, clean/runtime/struct_args.h, and the frame would overwrite the arena's first allocation).
 test_interop_d3d12.exe dx12same runs the same 6 frames (resets at frames 1 and 5) through executor=hip (the exact
 reference on the buffer route) and executor=dx12 (the native direct route: "inputs read directly 1") and compares the
 raw output texture bytes: every frame must be identical. The tiled Quality case is the control. With k_approx=a1 on the
-direct context, the legacy frames (DLAA, a jitter outside the guard) run the exact input stage: still identical.
+direct context, the legacy frames (input_tiled=0, a jitter outside the guard) run the exact input stage: still identical.
 
 Set WG_K_GPU_BUILD (a developer runtime build: executor=hip is a diagnostic key) and WG_K_INTEROP_EXE
 (test_interop_d3d12.exe); run under the shared GPU lock. Only synthetic parameters (random_network_params).
@@ -35,7 +36,7 @@ CASES = [  # (label, render w, h, output w, h, extra options, extra environment)
     # k_approx=a1 on the direct context only (WG_TEST_DX12_OPTIONS: the HIP reference refuses k_approx): a legacy frame
     # runs the EXACT input stage (a1 applies to the tiled input stage only) and a1 changes nothing else, so every output
     # byte still equals the exact reference
-    ("k_approx=a1, DLAA", 1280, 720, 1280, 720, "", {"WG_TEST_DX12_OPTIONS": "k_approx=a1"}),
+    ("k_approx=a1, DLAA, input_tiled=0", 1280, 720, 1280, 720, "input_tiled=0", {"WG_TEST_DX12_OPTIONS": "k_approx=a1"}),
     ("k_approx=a1, jitter outside the guard", 853, 480, 1280, 720, "", {"WG_TEST_JITTER_OUT": "1",
                                                                        "WG_TEST_DX12_OPTIONS": "k_approx=a1"}),
 ]

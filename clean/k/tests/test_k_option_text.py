@@ -50,7 +50,24 @@ class TestKOptionText(unittest.TestCase):
         self.assertIn("if (c.backend == 3) {", fast)            # the faster forms on the native D3D12 device only
         self.assertIn("approx_a1_ = in_exact_;", fast)
         self.assertIn("approx_a2_ = !fast_ && compact_head_;", fast)
+        self.assertIn('std::string("model K: k_mode=fast") + (approx_a1_ || approx_a2_ ? approx_tag()', fast)
+        self.assertEqual(re.findall(r'approx_note_ \+= std::string\("; (k_h16|k_f8)="\)', src), ["k_h16", "k_f8"])
         self.assertIn('approx_note_ = "model K: k_mode=exact (the standard path)";', src)
+        # k_h16 defaults in Fast only and distinguishes an absent option from an explicit empty value.
+        self.assertIn('h16_default_ = !option_given(c, "k_h16");', fast)
+        self.assertIn('h16_default_ ? "e1,e0,d0,d1,e2,d2,e3,d3" : option(c, "k_h16")', fast)
+        self.assertIn('"; k_h16 ignored (none or a comma list of the stages ', fast)
+        self.assertEqual(src.count('option(c, "k_h16")'), 1)
+        self.assertEqual(src.count("h16_ = kh;"), 1)
+        # k_f8 (the FP8 __q stage kernels) likewise defaults in Fast only
+        self.assertIn('f8_default_ = !option_given(c, "k_f8");', fast)
+        self.assertIn('f8_default_ ? "e1,e0,d0,d1,e2,d2,e3,d3" : option(c, "k_f8")', fast)
+        self.assertIn('"; k_f8 ignored (none or a comma list of the stages ', fast)
+        self.assertEqual(src.count('option(c, "k_f8")'), 1)
+        self.assertEqual(src.count("f8d_ = kf8;"), 1)
+        # k_ft (the tuned filter-shape table) defaults in Fast only
+        self.assertIn('option_given(c, "k_ft") ? option(c, "k_ft") : std::string("wlo24_lp1")', fast)
+        self.assertEqual(src.count('option(c, "k_ft")'), 1)
         # the approximation flags start off: without k_mode / k_approx nothing turns them on
         with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.h"), encoding="utf-8") as f:
             hdr = f.read()
@@ -58,6 +75,8 @@ class TestKOptionText(unittest.TestCase):
         self.assertIn("bool approx_a2_ = false;", hdr)
         self.assertEqual(src.count("approx_a1_ = true;"), 1)   # only the explicit k_approx=a1 item
         self.assertEqual(src.count("approx_a2_ = true;"), 1)
+        self.assertIn("std::string h16_;", hdr)
+        self.assertIn("std::string f8d_;", hdr)
 
     def test_k_mode_line_wording(self):
         """The front end's K mode line (clean/runtime/interop/backend.cpp) names the default as the standard path and an

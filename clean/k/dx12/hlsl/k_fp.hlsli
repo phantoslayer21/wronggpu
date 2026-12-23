@@ -341,7 +341,8 @@ kf2 kf2_log2(float x)
         e += 1;
     }
     const int j = (int)round((m - 1.0f) * 128.0f);                          // -32 .. 64
-    const float inv = asfloat(KF_LOG_INV[j + 32]);
+    const uint4 lt = KF_LOG_TAB[j + 32];
+    const float inv = asfloat(lt.x);
     const kf2 p = kf2_two_prod(m, inv);                                     // m inv = 1 + t exactly
     const kf2 t = kf2_two_sum(p.h - 1.0f, p.l);                             // p.h - 1 is exact
     // ln(1 + t) = t (1 - t/2 + t^2/3 - t^3 (1/4 - t/5 + t^2/6)), |t| < 0.0053
@@ -352,7 +353,7 @@ kf2 kf2_log2(float x)
     P = kf2_add(kf2_make(1.0f, 0.0f), kf2_mul(t, P));
     const kf2 ln1 = kf2_mul(t, P);
     kf2 r = kf2_mul(ln1, kf2_make(KF2_INV_LN2_H, KF2_INV_LN2_L));
-    r = kf2_add(r, kf2_make(asfloat(KF_LOG_H[j + 32]), asfloat(KF_LOG_L[j + 32])));
+    r = kf2_add(r, kf2_make(asfloat(lt.y), asfloat(lt.z)));
     return kf2_add(kf2_make((float)e, 0.0f), r);
 }
 

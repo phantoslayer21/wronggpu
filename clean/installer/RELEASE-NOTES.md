@@ -1,3 +1,15 @@
+## Unreleased
+
+- **Model K Fast (Direct3D 12)** defaults to FP16 accumulation (`k_h16`) and FP8 matrix products (`k_f8`) on all
+  eight stages (`e1,e0,d0,d1,e2,d2,e3,d3`), plus the tuned filter-shape table `k_ft=wlo24_lp1`. Override any of them
+  with `k_h16=<stages>`, `k_f8=<stages>`, or `k_ft=<preset>`, or pass `none` / empty to disable. Exact is unchanged.
+- **Model K Fast is faster when a game renders above 68 % of the output size**, for example 1920x1080 for 2560x1440, or
+  native. On a Radeon RX 9070 XT at 2560x1440 the model takes 1.10 ms instead of 1.36 ms from 1920x1080, and 1.24 ms
+  instead of 1.67 ms at native. Quality and below are unchanged.
+- Model K Fast on native D3D12 has an opt-in output experiment, `k_out=a5`, which relaxes intermediate rounding
+  barriers while keeping round-to-nearest on history, output, coordinate and table-index conversions and keeping the
+  per-sub-sample fallback.
+
 # WrongGPU 0.6.5
 
 Download **WrongGPU-0.6.5.zip** from the release page and extract it, then run **WrongGPU-0.6.5.exe** (see Quick start).

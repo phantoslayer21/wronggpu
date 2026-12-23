@@ -49,6 +49,15 @@
 // @wg-kernel kx/k_in_tiled_color_uniform__a1 co=k_io_exact.co entry=k_in_tiled_uniform block=256 wave=64 args=s264:p4.b128.p7.b48 defines=K_UNIFORM=1,K_COLOR=1,KI_HWMATH=1
 // @wg-kernel kx/k_in_tiled_color__a1 co=k_io_exact.co entry=k_in_tiled block=256 wave=64 args=s216:p4.b128.p7 defines=K_COLOR=1,KI_HWMATH=1
 // @wg-kernel kx/k_in_tiled_color_direct__a1 co=k_io_exact.co entry=k_in_tiled block=256 wave=64 args=s216:p4.b128.p7 rs=direct defines=WG_DIRECT_TEXTURES=1,K_COLOR=1,KI_HWMATH=1
+// The tiled28 and tiled33 forms: the _color__a1 kernels with a 28 x 28 tile (a render size up to 0.80 x the output) or a
+// 33 x 33 tile (up to 1.0), the largest footprints there (tests/test_k_tile_footprint.py). A reset frame reads no tile and
+// runs the 24 x 24 forms above at every size.
+// @wg-kernel kx/k_in_tiled28_color_uniform__a1 co=k_io_exact.co entry=k_in_tiled_uniform block=256 wave=64 args=s264:p4.b128.p7.b48 defines=K_UNIFORM=1,K_COLOR=1,KI_HWMATH=1,KI_TILE=28
+// @wg-kernel kx/k_in_tiled28_color__a1 co=k_io_exact.co entry=k_in_tiled block=256 wave=64 args=s216:p4.b128.p7 defines=K_COLOR=1,KI_HWMATH=1,KI_TILE=28
+// @wg-kernel kx/k_in_tiled28_color_direct__a1 co=k_io_exact.co entry=k_in_tiled block=256 wave=64 args=s216:p4.b128.p7 rs=direct defines=WG_DIRECT_TEXTURES=1,K_COLOR=1,KI_HWMATH=1,KI_TILE=28
+// @wg-kernel kx/k_in_tiled33_color_uniform__a1 co=k_io_exact.co entry=k_in_tiled_uniform block=256 wave=64 args=s264:p4.b128.p7.b48 defines=K_UNIFORM=1,K_COLOR=1,KI_HWMATH=1,KI_TILE=33
+// @wg-kernel kx/k_in_tiled33_color__a1 co=k_io_exact.co entry=k_in_tiled block=256 wave=64 args=s216:p4.b128.p7 defines=K_COLOR=1,KI_HWMATH=1,KI_TILE=33
+// @wg-kernel kx/k_in_tiled33_color_direct__a1 co=k_io_exact.co entry=k_in_tiled block=256 wave=64 args=s216:p4.b128.p7 rs=direct defines=WG_DIRECT_TEXTURES=1,K_COLOR=1,KI_HWMATH=1,KI_TILE=33
 #include "wg_platform.hlsli"
 #ifndef K_UNIFORM
 #define K_UNIFORM 0
@@ -64,6 +73,9 @@
 #endif
 #ifndef KI_HWMATH
 #define KI_HWMATH 0
+#endif
+#ifndef KI_TILE
+#define KI_TILE 24   // the tile's side in render pixels
 #endif
 // KI_SGPR: hoist frame-uniform motion factors (sp_x, sp_y, of_x, of_y) once per wave in SGPRs instead of
 // recomputing dfold (KIO_M16 / direct) 4x inside ki_fine.
@@ -214,8 +226,8 @@ KiHost ki_host_fold_sgpr(KFrameIn F, KiHost k)
 }
 #endif
 
-groupshared float4 tile_cv[24 * 24];
-groupshared float tile_om[24 * 24];
+groupshared float4 tile_cv[KI_TILE * KI_TILE];
+groupshared float tile_om[KI_TILE * KI_TILE];
 
 #if K_UNIFORM
 WG_KERNEL(k_in_tiled_uniform)
@@ -277,30 +289,53 @@ WG_KERNEL(k_in_tiled)
     const int own_x1 = WaveReadLaneFirst(bx0 + 8 < F.Bw ? ki_max(ki_min((int)kf_R(F.jx + kf_fma((float)(4 * (bx0 + 8) + 1), hk.a_x, -0.5f)) - 1, F.rw - 1), 0) : F.rw);
     const int own_y1 = WaveReadLaneFirst(by0 + 8 < F.Bh ? ki_max(ki_min((int)kf_R(F.jy + kf_fma((float)(4 * (by0 + 8) + 1), hk.a_y, -0.5f)) - 1, F.rh - 1), 0) : F.rh);
 #endif
-    [loop] for (int q = lane; q < 24 * 24 + (int)kf_opq_z_; q += 256) {
-        const int raw_x = tx0 + q % 24, raw_y = ty0 + q / 24;
+    // The part of the KI_TILE x KI_TILE tile this workgroup reads: up to the right / lower neighbour of its last colour centre
+    // (cx of u = 2 (bx0 + 7) + 1, the largest 2 u + 1 = 4 bx0 + 31; cx and cy grow with u and v), and in the _color forms
+    // at least every render pixel it owns. About 30 a_x + 4 columns: 33 at native, 24 at Quality, ~19 at Performance,
+    // ~14 at Ultra Performance. A tap outside it takes the consumer's uncached form (ki_tiled_tap, the same value), so the extent
+    // decides speed only, never a result.
+    int tw = ki_max(ki_min((int)kf_R(F.jx + kf_fma((float)(4 * bx0 + 31), hk.a_x, -0.5f)) + 2 - tx0, KI_TILE), 1);
+    int th = ki_max(ki_min((int)kf_R(F.jy + kf_fma((float)(4 * by0 + 31), hk.a_y, -0.5f)) + 2 - ty0, KI_TILE), 1);
+#if K_COLOR
+    tw = ki_max(tw, ki_min(own_x1 - tx0, KI_TILE));
+    th = ki_max(th, ki_min(own_y1 - ty0, KI_TILE));
+#endif
+    tw = WaveReadLaneFirst(tw);
+    th = WaveReadLaneFirst(th);
+    // row = floor(q / tw) as ((q + 0.5) / tw) in FP32: (q + 0.5) / tw lies at least 1 / 66 from an integer for q < 1152
+    // and tw <= 33, far above the product's rounding error, so the truncation is exact
+    const float rtw = WaveReadLaneFirst(1.0f / (float)tw);
+    // the loop runs whole waves (tw * th rounded up to 64) so a wave calls ki_color_tap on all its lanes or none, as
+    // ki_color_tap requires; lanes past tw * th compute a clamped texel and store nothing (the tiles of 24, 28
+    // and 33 round up to 576, 832 and 1152, the row formula's bound above)
+    const int tn = tw * th, tn64 = (tn + 63) & ~63;
+    [loop] for (int q = lane; q < tn64 + (int)kf_opq_z_; q += 256) {
+        const int qy = (int)(((float)q + 0.5f) * rtw), qx = q - qy * tw;
+        const int raw_x = tx0 + qx, raw_y = ty0 + qy;
         const int rx = ki_min(raw_x, F.rw - 1), ry = ki_min(raw_y, F.rh - 1);
 #if K_COLOR
         const float4 craw = ki_color_texel(F, rx, ry);
         const KiTiledTap value = ki_tiled_tap_from_raw(F, craw);
         // the stored taps only in waves that own a pixel of this pass (a wave of halo pixels alone computed them and
         // dropped them all); the test is wave-uniform, so ki_color_tap's conversions stay outside divergent branches
-        const bool own = raw_x < own_x1 && raw_y < own_y1;
+        const bool own = q < tn && raw_x < own_x1 && raw_y < own_y1;
         [branch] if (WaveActiveAnyTrue(own)) {
             uint2 ctap;
             uint ctT;
             ki_color_tap(F, craw, ctap, ctT);
             if (own) {
                 const uint cid = (uint)(raw_y * F.rw + raw_x);
-                wg_st64(P_ctap, cid * 8u, ctap);
+                wg_mem.Store2(((P_ctap >> 3) + cid) << 3, ctap);
                 wg_st16(P_ctapT, cid * 2u, ctT);
             }
         }
 #else
         const KiTiledTap value = ki_tiled_tap_from_raw(F, kio_color(F, rx, ry));
 #endif
-        tile_cv[q] = value.cv;
-        tile_om[q] = value.om;
+        if (q < tn) {
+            tile_cv[qy * KI_TILE + qx] = value.cv;   // the KI_TILE-wide layout the readers index
+            tile_om[qy * KI_TILE + qx] = value.om;
+        }
     }
     wg_barrier_lds();
     if (active) {
@@ -311,13 +346,13 @@ WG_KERNEL(k_in_tiled)
         const int cx = (int)kf_R(F.jx + kf_fma((float)(2 * u + 1), hk.a_x, -0.5f));
         const int cy = (int)kf_R(F.jy + kf_fma((float)(2 * v + 1), hk.a_y, -0.5f));
         float3 A = 0.0f, lo = 0.0f, hi = 0.0f;
-        const bool all_cached = (uint)(cx - 1 - tx0) < 22u && (uint)(cy - 1 - ty0) < 22u &&
+        const bool all_cached = tw >= 3 && th >= 3 && (uint)(cx - 1 - tx0) < (uint)(tw - 2) && (uint)(cy - 1 - ty0) < (uint)(th - 2) &&
                                 cx >= 1 && cx <= F.rw - 2 && cy >= 1 && cy <= F.rh - 2;
         [branch] if (all_cached) {
-            const int l0 = (cy - ty0) * 24 + (cx - tx0);
+            const int l0 = (cy - ty0) * KI_TILE + (cx - tx0);
             [unroll] for (int ddy = -1; ddy <= 1; ++ddy) {
                 [unroll] for (int ddx = -1; ddx <= 1; ++ddx) {
-                    const int idx_l = l0 + ddy * 24 + ddx;
+                    const int idx_l = l0 + ddy * KI_TILE + ddx;
                     const float4 cv = tile_cv[idx_l];
                     const float om = tile_om[idx_l];
                     A = float3(kf_fma(om, cv.x, A.x), kf_fma(om, cv.y, A.y), kf_fma(om, cv.z, A.z));
@@ -332,12 +367,12 @@ WG_KERNEL(k_in_tiled)
                 [loop] for (int ddx = -1; ddx <= 1 + (int)kf_opq_z_; ++ddx) {
                     const int rx = kio_tap(cx, ddx, 0, F.rw), ry = kio_tap(cy, ddy, 0, F.rh);
                     const int lx = rx - tx0, ly = ry - ty0;
-                    const bool cached = (uint)lx < 24u && (uint)ly < 24u;
+                    const bool cached = (uint)lx < (uint)tw && (uint)ly < (uint)th;
                     float4 cv;
                     float om;
                     [branch] if (cached) {
-                        cv = tile_cv[ly * 24 + lx];
-                        om = tile_om[ly * 24 + lx];
+                        cv = tile_cv[ly * KI_TILE + lx];
+                        om = tile_om[ly * KI_TILE + lx];
                     } else {  // defensive, as HIP: a footprint wider than the tile (the runtime's guard prevents it)
                         const KiTiledTap fb = ki_tiled_tap(F, rx, ry);
                         cv = fb.cv;

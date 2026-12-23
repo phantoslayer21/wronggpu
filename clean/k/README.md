@@ -194,9 +194,21 @@ Model K ships in the same `wronggpu_runtime.dll` as model M; nothing changes for
    `k_fast_in=1`.
    `k_approx=a1|a2|a1,a2` (native D3D12 device only; opt-in, not bit-exact, judged by image quality against the exact
    path; `clean/k/dx12/README.md`): `a1` the tiled input stage's transcendental unit forms, fast-close where the stage
-   supports it: a frame on the legacy input path (a render size above 0.68 x the output, a jitter outside [-0.5, 0.5],
-   `input_tiled=0`) runs the exact input stage, and the first such frame of a context logs one line; `a2` the output
-   stage's division forms (needs the compact head).
+   supports it: a 24 x 24 tile up to a render size of 0.68 x the output, 28 x 28 up to 0.80
+   (`kx/k_in_tiled28_color*__a1`) and 33 x 33 up to 1.0 (`kx/k_in_tiled33_color*__a1`). A frame on the legacy input path
+   (a jitter outside [-0.5, 0.5], `input_tiled=0`) runs the exact input stage, and the first such frame of a context logs
+   one line; `a2` the output stage's division forms (needs the compact head).
+   With `k_mode=fast` on native D3D12, `k_out=a5` drops the opaque rounding barriers (allowing FMA contraction and
+   reassociation, and dropping `-0` preservation in the clamps) and uses the native (round-toward-zero) FP16 cast only
+   for the filter quotient (`kh_div`), while keeping round-to-nearest on every history, output, sample-coordinate and
+   Gaussian-index conversion and keeping the per-sub-sample `best-E` fallback. The experiment needs the compact output
+   path. Omit `k_out` or set `k_out=off` to use the usual Fast output.
+   `k_out` is read only when `k_mode=fast` wins over `k_approx` (i.e. `k_mode=fast` appears after any `k_approx`,
+   including `WG_RUNTIME_OPTIONS`): an overriding later `k_approx` or Exact both ignore `k_out` without a note.
+   With `k_mode=fast` on native D3D12, `k_ft=<preset>` selects a tuned filter-shape table (default `wlo24_lp1`;
+   presets: `base`, `th0`, `th15`, `wlo24`, `wlo30`, `wlo12`, `nsharp`, `nsoft`, `f2lo25`, `f2off`, `lm1`, `lm2`,
+   `lp1`, `wlo24_lp1`, `f2off_nsharp`, `f2lo25_wlo24`, `f2lo25_lm1`); `k_ft=` or `k_ft=none` turns it off and Exact
+   ignores it.
    Exposure (spec 42 draft 3 section 4): E_cur = the game's exposure texture or value, 1 if it passes none; the
    auto-exposure value (spec 07, run when the game asks for it at creation, HDR only) is E_aux and acts only through
    λ. `k_expo_rule=v051` (A/B only) restores the 0.5.1 rule (the measured value as E_cur and E_aux).
@@ -204,10 +216,10 @@ Model K ships in the same `wronggpu_runtime.dll` as model M; nothing changes for
    on the D3D12 ports of `clean/k/dx12` (byte-identical to the HIP kernels, `clean/k/dx12/README.md`); a context whose
    options leave that path (`network=fused16` / `fused8`, `k_fast=1`, `k_fast_in=1`, `k_in_exact=0`, `k_diag`) is
    refused on the native device (those options run on the HIP backend only). The legacy exact input kernels
-   (`kx/k_in_color`, `kx/k_in_reset`, `kx/k_in_base`: a render size above 0.68 x the output up to 1.0, a jitter outside
-   [-0.5, 0.5], `input_tiled=0`) are ported too, so a native context covers every ratio and every jitter. An input-copy
-   frame (`raw_inputs`, the interop's HIP input copies) is refused on the D3D12 devices. On the native device `create`
-   first checks that
+   (`kx/k_in_color`, `kx/k_in_reset`, `kx/k_in_base`: a jitter outside [-0.5, 0.5], `input_tiled=0`, and without
+   `k_approx=a1` a render size above 0.68 x the output up to 1.0) are ported too, so a native context covers every ratio
+   and every jitter. An input-copy frame (`raw_inputs`, the interop's HIP input copies) is refused on the D3D12 devices.
+   On the native device `create` first checks that
    `dx12/manifest.json` has a port of every kernel the context can launch and refuses it, naming the missing kernels,
    before the model is loaded. `k_in_uniforms=0` (diagnostic): the tiled input kernel that computes its frame values on the
    GPU instead of taking the host's. `k_color_fuse=0` (native device; changes no value): the separate `k_out_color` launch instead of the

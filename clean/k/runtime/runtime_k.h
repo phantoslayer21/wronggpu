@@ -73,6 +73,7 @@ class KRuntime {
   // manifest has no port of (comma list; empty: every kernel is ported). Valid after create's option parsing.
   std::vector<std::string> d3d12_kernels() const;
   std::string d3d12_missing() const;
+  std::map<std::string, std::string> d3d12_manifest(bool* ok = nullptr) const;  // dx12/manifest.json: port -> code object
   // Test path (wg_rt_upload_inputs / wg_rt_upload_inputs_rgba): dense colour float32 of `channels` values per pixel (3:
   // RGB, the alpha is 1 as for a colour without an alpha channel; 4: RGBA, the alpha as given), depth, motion (render
   // pixels) into the own input buffers. The output alpha follows the colour's alpha (issue #26).
@@ -112,8 +113,20 @@ class KRuntime {
   // after(stage name): called after each stage's launch (k_color_at / k_warm launches)
   bool network(int f, const std::function<bool(const char*)>& after = nullptr);
   bool warm(const char* at);
-  // the tiled input stage's guard (frame and direct_preflight): sizes, the 0.68 ratio, finite jitter in [-0.5, 0.5]
-  bool tiled_guard(int rw, int rh, float jx, float jy) const;
+  // The tiled input kernels by the tile's side in render pixels, each up to the largest render size (x the output) whose
+  // reads fit the tile (tests/test_k_tile_footprint.py). A smaller tile is faster, a larger one covers more sizes.
+  struct InputTile {
+    int side;
+    double max_ratio;
+    const char *color, *color_uniform;
+  };
+  static constexpr InputTile kInputTiles[] = {{24, .68, "k_in_tiled_color", "k_in_tiled_color_uniform"},
+                                              {28, .80, "k_in_tiled28_color", "k_in_tiled28_color_uniform"},
+                                              {33, 1.0, "k_in_tiled33_color", "k_in_tiled33_color_uniform"}};
+  // the frame's tile, or null: the legacy input kernels (a size or jitter outside the tiled stage's guard)
+  const InputTile* input_tile(int rw, int rh, float jx, float jy) const;
+  // whether this context has the tiles above 24 x 24
+  bool large_tiles_on() const;
   bool options_ok_direct();
   // the softmax weight rounding (runtime_k.cpp "create-time self-check"): smx_select picks the mix form or the __rodd
   // ports after checking both on this device (native D3D12), or refuses; smx_check hashes one form's stage outputs at
@@ -132,6 +145,13 @@ class KRuntime {
   // the most windows stage m can have in a frame of this context or in the self-check's m case.
   bool split_m(bool rodd, void* params);
   bool split_alloc();
+  // k_split_wide (runtime option, native D3D12 device, e4 and d4 by default): the wide stages named in it as phase launches
+  // (k_split_<stage>_*, clean/k/dx12/kernels/k_block_split_wide.hlsl) in place of one k_stagew4_e4 / _d4 launch (NG = 4, at
+  // most 24 windows); launch() redirects them here, so network() and the create-time self-check both run them.
+  // split_wide_alloc (create): the phases' scratch, sized for 24 windows.
+  bool split_wide_on(const std::string& stage) const;
+  bool split_wide(const std::string& stage, bool rodd, void* params);
+  bool split_wide_alloc();
   int fill_ = -1;  // option k_fill (test hook): the byte every frame-written buffer and the histories start with
 
   WgRtConfig cfg_ = {};
@@ -149,7 +169,8 @@ class KRuntime {
   std::map<std::string, DevPtr> f8dev_;
   std::string f8why_;  // stages that keep their FP16 kernel, and why
   std::vector<std::string> f8stages_;  // runtime option fp8_stages (default e0, e1, d1, d0)
-  bool tiled_input_ = false, tiled_last_ = false, tiled_color_last_ = false, input_uniforms_last_ = false;
+  bool tiled_input_ = false, tiled_color_last_ = false, input_uniforms_last_ = false;
+  int tile_last_ = 0;  // InputTile::side of the last frame's input kernel, 0 for the legacy ones
   bool s_breakpoints_fallback_ = false;
   uint64_t tiled_launches_ = 0, tiled_color_launches_ = 0, input_uniform_launches_ = 0;
   uint64_t legacy_color_launches_ = 0, legacy_base_launches_ = 0;
@@ -191,7 +212,34 @@ class KRuntime {
   // ("a1": the tiled input stage on the transcendental unit, kernels kx/k_in_tiled*__a1)
   bool approx_a1_ = false;
   bool approx_a2_ = false;  // "a2": the output stage (k_out_color, k_out_pixel_c) with KO_APPROX, kernels *__a2
-  std::string approx_note_;  // the note of create when k_approx is set
+  int ft_level_off_ = 0;    // k_ft (Fast only): level offset added to k_filter_level (clamped to 0..7)
+  std::string out_variant_;  // k_out (Fast only): empty or a5
+  std::string approx_out_pixel_suffix() const;
+  // k_h16 (k_mode=fast on the native D3D12 device only; default all eight stages, empty or none disables it): a comma list
+  // of stages whose kernel runs its __h form, the FP16-accumulating product classes of HIP's network=fused16 (k_block.hlsl
+  // KB_F16; not bit-exact, not in the softmax self-check)
+  // (after h16_resolve, backend 3: the effective list, only stages whose __h port the build has; d0 only with the compact
+  // head).
+  std::string h16_;
+  bool h16_on(const char* stage) const;
+  void h16_resolve();
+  void h16_drop(const char* stage);
+  // k_h16 extends approx_note_ after pipeline preparation with the effective list and any fallback reasons.
+  bool h16_asked_ = false;
+  bool h16_default_ = false;  // k_h16 unset in Fast: refused default __h pipelines fall back to stock kernels
+  std::string h16_left_;
+  // k_f8 (k_mode=fast on the native D3D12 device only; default all eight stages on top of k_h16, empty or none disables
+  // it): a comma list of stages whose stage kernel runs its __q form, the __h form plus HIP's FP8 products (network=fused8
+  // classes, k_block.hlsl KB_F8; the KF8Params of fp8_stage as its last argument). Effective after h16_resolve: only stages
+  // that also run __h and whose __q port the build has, then (create, model load) only stages fp8_stage accepts.
+  std::string f8d_;
+  bool f8d_on(const char* stage) const;
+  void f8_drop(const char* stage);
+  // k_f8 extends approx_note_ with the effective list and reasons a requested stage runs without FP8.
+  bool f8_asked_ = false;
+  bool f8_default_ = false;  // k_f8 unset in Fast: refused default __q pipelines fall back to __h kernels
+  std::string f8_left_;
+  std::string approx_note_;  // the approximation and effective precision options for the create log
   // " k_approx=a1[,a2]" for the kernels line, or empty
   std::string approx_tag() const {
     if (!approx_a1_ && !approx_a2_) return std::string();
@@ -204,6 +252,16 @@ class KRuntime {
   int split_cap_ = 0;
   DevPtr split_z_ = 0, split_x1_ = 0, split_a_ = 0, split_h_ = 0;
   size_t split_bytes_[4] = {0, 0, 0, 0};  // the bytes of split_z_, split_x1_, split_a_, split_h_ (split_alloc)
+  // runtime option k_split_wide (backend 3 only; default "e4,d4"): the split stages ("e4,d4" order, comma separated, or
+  // empty); split_wide_cap_: windows the scratch holds; split_wide_[5]: the phases' FP16 scratch Z, X1, A, H, XS
+  std::string split_wide_list_;
+  bool split_wide_default_ = false;     // k_split_wide unset: a phase pipeline that fails to prepare sends its stage back to the one launch
+  bool e0_mr_ = false;                 // k_e0_mr (on unless k_e0_mr=off): k_stage2_e0 runs as k_stage2_e0_mr (KB_MERGE_ROLL = 1)
+  bool e0_mr_default_ = false;          // k_e0_mr unset: a k_stage2_e0_mr pipeline that fails to prepare falls back to k_stage2_e0
+  bool split_wide_order_test_ = false;  // option k_split_wide_test=order (developer builds only): W2 before W1, on purpose
+  int split_wide_cap_ = 0;
+  DevPtr split_wide_[5] = {0, 0, 0, 0, 0};
+  size_t split_wide_bytes_[5] = {0, 0, 0, 0, 0};
   std::string smx_note_;
   std::string smx_test_;  // option k_smx_test (developer builds only)
   std::string notes_;  // notes of create for the caller's log (notes()), one per line, or empty

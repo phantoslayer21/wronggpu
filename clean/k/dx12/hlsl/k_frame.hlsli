@@ -153,12 +153,12 @@ float4 kio_texel(KFrameIn F, int x, int y)
 #if WG_DIRECT_TEXTURES
     return nd_raw_color_xy(x, y);
 #else
-    const uint i = ((uint)y * (uint)F.cpitch + (uint)x) * 4u;
+    const uint ti = (uint)y * (uint)F.cpitch + (uint)x;
     if ((F.flags & KIO_C16) != 0) {
-        const uint2 h = wg_ld64(F.color, i * 2u);
+        const uint2 h = wg_mem.Load2(((F.color >> 3) + ti) << 3);
         return float4(wg_h2f_lo(h.x), wg_h2f_hi(h.x), wg_h2f_lo(h.y), wg_h2f_hi(h.y));
     }
-    return wg_ld4f(F.color, i * 4u);
+    return asfloat(wg_mem.Load4(((F.color >> 4) + ti) << 4));
 #endif
 }
 float4 kio_color(KFrameIn F, int ix, int iy)
@@ -194,7 +194,7 @@ void kio_motion(KFrameIn F, int x, int y, out float mvx, out float mvy)
         mvy = wg_h2f_hi(r);
         return;
     }
-    const float2 m = asfloat(wg_ld64(F.motion, ((uint)y * (uint)F.mpitch + (uint)x) * 8u));
+    const float2 m = asfloat(wg_mem.Load2(((F.motion >> 3) + (uint)y * (uint)F.mpitch + (uint)x) << 3));
     mvx = m.x;
     mvy = m.y;
 #endif
@@ -286,7 +286,7 @@ float kio_encode(float Y)
 // spec 42 section 1 (draft 2): t0 = v00 + (v10 - v00) fx, t1 = v01 + (v11 - v01) fx, (t0 (1 - fy)) + (t1 fy)
 float4 kio_texel_h4(uint img, uint idx)
 {
-    const uint2 q = wg_ld64(img, idx * 8u);
+    const uint2 q = wg_mem.Load2(((img >> 3) + idx) << 3);
     return float4(wg_h2f_lo(q.x), wg_h2f_hi(q.x), wg_h2f_lo(q.y), wg_h2f_hi(q.y));
 }
 float4 kio_bilinear4(uint img, int w, int h, float cx, float cy)
@@ -299,19 +299,22 @@ float4 kio_bilinear4(uint img, int w, int h, float cx, float cy)
     const int x0 = isnan(fx0) ? 0 : (int)kf_max(kf_min(fx0, (float)w), -1.0f);
     const int y0 = isnan(fy0) ? 0 : (int)kf_max(kf_min(fy0, (float)h), -1.0f);
     uint2 q00u, q10u, q01u, q11u;
+    const uint ib = img >> 3;
     [branch] if ((uint)x0 <= (uint)(w - 2) && (uint)y0 <= (uint)(h - 2)) {
-        const uint voff = ((uint)y0 * (uint)w + (uint)x0) * 8u, r1 = img + (uint)w * 8u;
-        q00u = wg_ld64(img, voff);
-        q10u = wg_ld64(img + 8u, voff);
-        q01u = wg_ld64(r1, voff);
-        q11u = wg_ld64(r1 + 8u, voff);
+        const uint t0 = ib + (uint)y0 * (uint)w + (uint)x0;
+        const uint t1 = t0 + (uint)w;
+        q00u = wg_mem.Load2(t0 << 3);
+        q10u = wg_mem.Load2((t0 + 1u) << 3);
+        q01u = wg_mem.Load2(t1 << 3);
+        q11u = wg_mem.Load2((t1 + 1u) << 3);
     } else {
         const int xa = ki_max(ki_min(x0, w - 1), 0), xb = ki_max(ki_min(x0 + 1, w - 1), 0);
         const int ya = ki_max(ki_min(y0, h - 1), 0), yb = ki_max(ki_min(y0 + 1, h - 1), 0);
-        q00u = wg_ld64(img, ((uint)ya * (uint)w + (uint)xa) * 8u);
-        q10u = wg_ld64(img, ((uint)ya * (uint)w + (uint)xb) * 8u);
-        q01u = wg_ld64(img, ((uint)yb * (uint)w + (uint)xa) * 8u);
-        q11u = wg_ld64(img, ((uint)yb * (uint)w + (uint)xb) * 8u);
+        const uint ra = ib + (uint)ya * (uint)w, rb = ib + (uint)yb * (uint)w;
+        q00u = wg_mem.Load2((ra + (uint)xa) << 3);
+        q10u = wg_mem.Load2((ra + (uint)xb) << 3);
+        q01u = wg_mem.Load2((rb + (uint)xa) << 3);
+        q11u = wg_mem.Load2((rb + (uint)xb) << 3);
     }
     const float omfy = 1.0f - fy;
     const float4 q00 = float4(wg_h2f_lo(q00u.x), wg_h2f_hi(q00u.x), wg_h2f_lo(q00u.y), wg_h2f_hi(q00u.y));

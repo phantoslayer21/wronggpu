@@ -234,6 +234,9 @@ footprint miss computes the original tap directly. Unsupported geometry and the
 native option `input_tiled=0` retain BOTH original input launches. The default is
 `input_tiled=1`; `wg_rt_kernels` reports requested/actual route and launch counters.
 Standalone stage plans and host-emulator input retain the canonical pair.
+On the native D3D12 device `k_approx=a1` (and `k_mode=fast`) extends the ratio to 0.80 with a 28 x 28 tile and to 1.0
+with a 33 x 33 one (`kx/k_in_tiled28_color*__a1`, `kx/k_in_tiled33_color*__a1`, the arguments of `k_in_tiled_color` and
+`k_in_tiled_color_uniform`).
 
 Complete G2 frames use `k_stage2_d0_hidden` (FP32) or `k_stage2h_d0_hidden` ("fused16"), which emit Hh directly
 from the rounded head fragments before their register lifetime ends. Existing standalone
