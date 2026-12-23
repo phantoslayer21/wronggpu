@@ -113,8 +113,20 @@ class KRuntime {
   // after(stage name): called after each stage's launch (k_color_at / k_warm launches)
   bool network(int f, const std::function<bool(const char*)>& after = nullptr);
   bool warm(const char* at);
-  // the tiled input stage's guard (frame and direct_preflight): sizes, the 0.68 ratio, finite jitter in [-0.5, 0.5]
-  bool tiled_guard(int rw, int rh, float jx, float jy) const;
+  // The tiled input kernels by the tile's side in render pixels, each up to the largest render size (x the output) whose
+  // reads fit the tile (tests/test_k_tile_footprint.py). A smaller tile is faster, a larger one covers more sizes.
+  struct InputTile {
+    int side;
+    double max_ratio;
+    const char *color, *color_uniform;
+  };
+  static constexpr InputTile kInputTiles[] = {{24, .68, "k_in_tiled_color", "k_in_tiled_color_uniform"},
+                                              {28, .80, "k_in_tiled28_color", "k_in_tiled28_color_uniform"},
+                                              {33, 1.0, "k_in_tiled33_color", "k_in_tiled33_color_uniform"}};
+  // the frame's tile, or null: the legacy input kernels (a size or jitter outside the tiled stage's guard)
+  const InputTile* input_tile(int rw, int rh, float jx, float jy) const;
+  // whether this context has the tiles above 24 x 24
+  bool large_tiles_on() const;
   bool options_ok_direct();
   // the softmax weight rounding (runtime_k.cpp "create-time self-check"): smx_select picks the mix form or the __rodd
   // ports after checking both on this device (native D3D12), or refuses; smx_check hashes one form's stage outputs at
@@ -157,7 +169,8 @@ class KRuntime {
   std::map<std::string, DevPtr> f8dev_;
   std::string f8why_;  // stages that keep their FP16 kernel, and why
   std::vector<std::string> f8stages_;  // runtime option fp8_stages (default e0, e1, d1, d0)
-  bool tiled_input_ = false, tiled_last_ = false, tiled_color_last_ = false, input_uniforms_last_ = false;
+  bool tiled_input_ = false, tiled_color_last_ = false, input_uniforms_last_ = false;
+  int tile_last_ = 0;  // InputTile::side of the last frame's input kernel, 0 for the legacy ones
   bool s_breakpoints_fallback_ = false;
   uint64_t tiled_launches_ = 0, tiled_color_launches_ = 0, input_uniform_launches_ = 0;
   uint64_t legacy_color_launches_ = 0, legacy_base_launches_ = 0;

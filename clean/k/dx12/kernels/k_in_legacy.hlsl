@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // D3D12 ports of model K's legacy exact input-stage kernels (clean/k/kernels/k_io.hip k_in_color, k_in_reset, k_in_base;
 // HIP build k_io_exact.co = WGK_IN_EXACT, wave64, 128 lanes per workgroup; spec 42). WrongGPU's own code. The runtime
-// takes them when the tiled input stage does not apply: a render size above 0.68 x the output (native AA, DLAA-like
-// ratios up to 1.0), or a jitter outside [-0.5, 0.5], and for a base size outside the tiled guard.
+// takes them when the tiled input stage does not apply: a jitter outside [-0.5, 0.5], a base size outside the tiled
+// guard, or on the exact path a render size above 0.68 x the output (native AA, DLAA-like ratios up to 1.0).
 //
 // k_in_color: per render pixel (i, j) the colour tap values (Y, Co, Cg, phi(Y)) into cpre and the HDR weight and the
 // own sample's channel 0 into cpre2. k_in_reset: a reset frame's x0 from the own sample's channel 0 only. k_in_base: one

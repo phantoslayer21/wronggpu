@@ -51,11 +51,11 @@ def fixture(drop=()):
     return _S[key]
 
 
-def create(options="", fails=(), badsig=(), drop=(), frame=False, direct=False, mix=False):
+def create(options="", fails=(), badsig=(), drop=(), frame=False, direct=False, mix=False, extra=()):
     root, build, model, mp = fixture(drop)
     options = "model_k_map=" + mp + (";" + options if options else "")
     args = [exe(), build, model, mp, options]
-    args += ["fail:" + f for f in fails] + ["badsig:" + b for b in badsig]
+    args += ["fail:" + f for f in fails] + ["badsig:" + b for b in badsig] + list(extra)
     smx = "mix_unchecked" if mix else "rodd_unchecked"
     if direct:
         args[4] += ";k_smx_test=" + smx
@@ -93,6 +93,38 @@ class TestFastCreate(unittest.TestCase):
         got = create("k_mode=exact")
         self.assertIn("k_stage2_e0", got["prepared"])
         self.assertIn("k_stage2_e1", got["prepared"])
+
+    def test_the_input_kernels_follow_the_render_size(self):
+        """Output 1280 x 720. Fast has a tiled input kernel at every render size up to the output's: the 24 x 24 tile up
+        to 0.68 x the output, 28 x 28 up to 0.80, 33 x 33 above. Exact above 0.68 and a jitter outside [-0.5, 0.5] take
+        the legacy kernels."""
+        tile24, tile28, tile33 = ([f"kx/k_in_tiled{n}_color_direct__a1"] for n in ("", "28", "33"))
+        legacy = ["kx/k_in_base_direct", "kx/k_in_color_direct"]
+        for opts, size, jitter, launched, larger in (  # larger: the tiles above 24 x 24 the context compiles
+                ("k_mode=fast", "853x480", "0,0", tile24, []),
+                ("k_mode=fast", "870x489", "0,0", tile24, []),        # the largest size below 0.68 x the output
+                ("k_mode=fast", "871x490", "0,0", tile28, tile28),
+                ("k_mode=fast", "960x540", "0.5,-0.5", tile28, tile28),
+                ("k_mode=fast", "1024x576", "0,0", tile28, tile28),   # 0.80 x the output
+                ("k_mode=fast", "1025x577", "0,0", tile33, tile28 + tile33),
+                ("k_mode=fast", "1280x720", "0,0", tile33, tile28 + tile33),
+                ("k_mode=fast", "960x540", "0.75,0", legacy, tile28),
+                ("k_mode=fast;input_tiled=0", "960x540", "0,0", legacy, []),
+                ("k_mode=exact", "960x540", "0,0", legacy, [])):
+            with self.subTest(opts=opts, size=size, jitter=jitter):
+                got = create(opts, direct=True, extra=["render:" + size, "jitter:" + jitter, "--steady"])
+                self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
+                self.assertEqual(sorted(k for k in got["launched"] if k.startswith("kx/k_in_")), launched)
+                self.assertLessEqual({k for k in got["launched"] if k.startswith("kx/")}, set(got["prepared"]))
+                self.assertEqual({k for k in got["prepared"] if "tiled28" in k or "tiled33" in k}, set(larger))
+                name = "legacy" if launched == legacy else launched[0].split("_")[2]
+                self.assertIn(f" input_actual={name} ", got["kernels"])
+
+    def test_a_reset_frame_reports_the_input_kernel_it_ran(self):
+        """A reset frame has no fused output colour taps, so it runs the plain 24 x 24 form at every render size."""
+        got = create("k_mode=fast", direct=True, extra=["render:1280x720"])
+        self.assertEqual([k for k in got["launched"] if k.startswith("kx/k_in_")], ["kx/k_in_tiled_direct__a1"])
+        self.assertIn(" input_actual=tiled ", got["kernels"])
 
     def test_k_out_selects_a_fast_pixel_pipeline(self):
         cases = (

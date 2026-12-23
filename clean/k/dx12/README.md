@@ -60,9 +60,9 @@ per 128 NG lanes) is checked the same way. Not ported, because no context can re
 (`k_warm`, a cache warm-up with no HIP kernel: checked against its definition, through the struct argument path).
 
 `legacy` (the legacy exact input kernels of `k_io_exact.co`, `kx/k_in_color`, `kx/k_in_reset`, `kx/k_in_base`, in
-`kernels/k_in_legacy.hlsl`; the runtime takes them where the tiled kernel does not apply: a render size above 0.68 x
-the output up to 1.0 (native AA, DLAA), a jitter outside [-0.5, 0.5], `input_tiled=0`): the same flag sets as `input`,
-every fourth case at render size = output size or with a jitter outside the guard; the inputs, the intermediates `cpre`
+`kernels/k_in_legacy.hlsl`; the runtime takes them where the tiled kernel does not apply: a jitter outside [-0.5, 0.5],
+`input_tiled=0`, and on the exact path a render size above 0.68 x the output up to 1.0 (native AA, DLAA)): the same flag
+sets as `input`, every fourth case at render size = output size or with a jitter outside the guard; the inputs, the intermediates `cpre`
 and `cpre2` and the output `x0` are compared raw; the half-grid control launches `k_in_base` with half its workgroups).
 `direct` (the forms for the native executor, which read the game's colour, depth, motion and exposure textures and write
 the output texture: `kx/k_in_tiled_direct`, `kx/k_in_color_direct`, `kx/k_in_base_direct`, `k_out_color_direct`,
@@ -174,10 +174,12 @@ exact path, not byte for byte, and taking one adds a note of create.
 
 - `a1`, the tiled input stage (`kx/k_in_tiled*__a1`, `hlsl/k_in_common.hlsli` `KI_HWMATH`): its correctly rounded log2,
   2^x and divisions (FP32 double-word arithmetic with a Ziv test and a binary64 fallback) become `v_log_f32`,
-  `v_exp_f32` (about 1 FP32 ulp) and `v_rcp_f32` times the dividend (scaled for |b| >= 2^126). Fast-close where the
-  stage supports it: frames that take the legacy input kernels (a render size above 0.68 x the output, a jitter outside
-  [-0.5, 0.5], `input_tiled=0`) run the exact input stage (never refused: exact is always within quality); the first
-  such frame of a context logs one line (`wg_rt_take_frame_note`, logged by the D3D12 executor).
+  `v_exp_f32` (about 1 FP32 ulp) and `v_rcp_f32` times the dividend (scaled for |b| >= 2^126). Above a render size of
+  0.68 x the output the same kernel runs with a larger tile: `kx/k_in_tiled28_color*__a1` (28 x 28) up to 0.80 and
+  `kx/k_in_tiled33_color*__a1` (33 x 33) up to 1.0, the largest footprints there
+  (`clean/k/tests/test_k_tile_footprint.py`). Fast-close where the stage supports it: frames that take the legacy input
+  kernels (a jitter outside [-0.5, 0.5], `input_tiled=0`) run the exact input stage (never refused: exact is always within
+  quality); the first such frame of a context logs one line (`wg_rt_take_frame_note`, logged by the D3D12 executor).
 - `a2`, the output stage (`k_out_color*__a2`, `k_out_pixel_c*__a2`, `hlsl/k_out.hlsli` `KO_APPROX`): its exact divisions
   become `v_rcp_f32` times the dividend plus one correction of the quotient from its exact residual, and two refined
   reciprocals drop their Newton step; every opaque barrier stays. It needs the compact head (`k_head=compact`, the

@@ -4,10 +4,13 @@
 // failures forced for the kernels named on the command line. Prints the result of create, its error and notes, and the
 // kernels prepared and launched.
 //
-//   k_fast_create_test <build dir (dx12/manifest.json)> <model dir (K/model.wgcm)> <map> <options> [fail:<prefix>|badsig:<name>|--frame|--direct-frame]...
+//   k_fast_create_test <build dir (dx12/manifest.json)> <model dir (K/model.wgcm)> <map> <options> [fail:<prefix>|badsig:<name>|render:<w>x<h>|jitter:<x>,<y>|--frame|--direct-frame|--steady]...
 //     fail:<prefix>  prepare(kernel) fails for every kernel whose name starts with <prefix>
 //     badsig:<name>  require_d3d12_port(name, ...) fails (the manifest's argument signature does not match)
+//     render:<w>x<h>  render size and its maximum (default 853x480; the output is 1280x720)
+//     jitter:<x>,<y>  the frame's jitter (default 0,0)
 //     --frame or --direct-frame  run a frame after create (use k_smx_test=rodd_unchecked on the fake device)
+//     --steady  run a second frame, which is no reset, and list only its launches
 //   output: "created <0|1>", "error <text>", "notes <text>" (newlines as " | "), "prepared <kernel>" per prepare call,
 //   "launched <kernel> <count>" per kernel launched
 #include <cstdio>
@@ -105,12 +108,17 @@ static std::string one_line(std::string s) {
 int main(int argc, char** argv) {
   if (argc < 5) return 2;
   FakeDevice dev;
-  bool run_frame = false, direct = false;
+  bool run_frame = false, direct = false, steady = false;
+  int rw = 853, rh = 480;
+  float jx = 0, jy = 0;
   for (int i = 5; i < argc; ++i) {
     if (std::strncmp(argv[i], "fail:", 5) == 0) dev.fail_prefixes.push_back(argv[i] + 5);
     else if (std::strncmp(argv[i], "badsig:", 7) == 0) dev.bad_signatures.push_back(argv[i] + 7);
     else if (std::strcmp(argv[i], "frame") == 0 || std::strcmp(argv[i], "--frame") == 0) run_frame = true;
     else if (std::strcmp(argv[i], "--direct-frame") == 0) run_frame = direct = true;
+    else if (std::strcmp(argv[i], "--steady") == 0) steady = true;
+    else if (std::strncmp(argv[i], "render:", 7) == 0 && std::sscanf(argv[i] + 7, "%dx%d", &rw, &rh) != 2) return 2;
+    else if (std::strncmp(argv[i], "jitter:", 7) == 0 && std::sscanf(argv[i] + 7, "%f,%f", &jx, &jy) != 2) return 2;
   }
   WgRtConfig c = {};
   c.build_dir = argv[1];
@@ -118,7 +126,7 @@ int main(int argc, char** argv) {
   c.map_path = argv[3];
   c.runtime_options = argv[4];
   c.backend = 3;
-  c.max_rw = 853, c.max_rh = 480;
+  c.max_rw = rw, c.max_rh = rh;
   c.ow = 1280, c.oh = 720;
   KRuntime rt;
   std::vector<DevPtr> owned;
@@ -130,11 +138,17 @@ int main(int argc, char** argv) {
     WgRtFrame fr = {};
     fr.rw = c.max_rw;
     fr.rh = c.max_rh;
+    fr.jitter[0] = jx, fr.jitter[1] = jy;
     fr.mv_scale[0] = fr.mv_scale[1] = 1.0f;
     fr.exposure = fr.pre_exposure = 1.0f;
     FrameIo io;
     io.native_direct = direct;
-    std::printf("frame %d\n", rt.frame(fr, direct ? &io : nullptr) ? 1 : 0);
+    bool done = rt.frame(fr, direct ? &io : nullptr);
+    if (done && steady) {
+      dev.launched.clear();
+      done = rt.frame(fr, direct ? &io : nullptr);
+    }
+    std::printf("frame %d\n", done ? 1 : 0);
     std::printf("kernels %s\n", rt.kernels());
   }
   std::printf("error %s\n", one_line(rt.err()).c_str());

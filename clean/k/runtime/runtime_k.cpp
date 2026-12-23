@@ -645,9 +645,9 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // k_approx (opt-in, never the default): close approximations of the D3D12 ports, judged by image quality against
   // the exact path, which stays the default and the reference. "a1": the tiled input stage's log2 / 2^x / divisions
   // on the transcendental unit (kernels kx/k_in_tiled*__a1; clean/k/dx12/hlsl/k_in_common.hlsli KI_HWMATH): fast-close
-  // where the stage supports it; a frame on the legacy input path (kx/k_in_color + k_in_base / k_in_reset: a render
-  // size above 0.68 x the output, a jitter outside [-0.5, 0.5], input_tiled=0) runs the exact input stage, which is
-  // never refused (exact is always within quality) and is logged once per context (take_frame_note).
+  // where the stage supports it, up to a render size of the output's (large_tiles_on); a frame on the legacy input path
+  // (kx/k_in_color + k_in_base / k_in_reset: a jitter outside [-0.5, 0.5], input_tiled=0) runs the exact input stage,
+  // which is never refused (exact is always within quality) and is logged once per context (take_frame_note).
   // "a2": the output stage's divisions on v_rcp_f32 with one quotient correction and two reciprocals without their
   // Newton step (kernels k_out_color*__a2, k_out_pixel_c*__a2; clean/k/dx12/hlsl/k_out.hlsli KO_APPROX). A comma list
   // selects several. The native D3D12 device only (HIP and the hybrid device refuse); taking one adds a note of create
@@ -998,8 +998,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   const int ny = std::max(256, max_rh_ / 2);
   // native_direct: no dense inputs (the kernels read the game's textures). The legacy input stage's maps (cpre, cpre2)
   // are needed by every context: its direct forms (kx/k_in_color_direct, then kx/k_in_reset or kx/k_in_base_direct) run
-  // on a frame outside the tiled guard (a render size above 0.68 x the output, a jitter outside [-0.5, 0.5],
-  // input_tiled=0) and write and read them
+  // on a frame outside the tiled guard (a jitter outside [-0.5, 0.5], input_tiled=0; without k_approx=a1 also a render
+  // size above 0.68 x the output) and write and read them
   if (!(native_direct_ || (alloc(&color_, R * 16) && alloc(&depth_, R * 4) && alloc(&motion_, R * 8))) ||
       !alloc(&cpre_, R * 16) || !alloc(&cpre2_, R * 8) || !alloc(&ctap_, R * 8) || !alloc(&ctapT_, R * 2) ||
       // exp2tab: read only by the host emulator's k_out_pixel (the GPU uses v_exp_f16); a valid, zeroed buffer
@@ -2080,12 +2080,13 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
     return kname_buf.c_str();
   };
   // backend 1 (the host emulator) has no tiled input kernels; HIP (0) and the D3D12 devices (2 hybrid, 3 native) do
-  const bool use_tiled = tiled_input_ && cfg_.backend != 1 && fin.s == 0.5f && tiled_guard(rw, rh, fin.jx, fin.jy);
+  const InputTile* const tile = tiled_input_ && cfg_.backend != 1 && fin.s == 0.5f ? input_tile(rw, rh, fin.jx, fin.jy) : nullptr;
+  const bool use_tiled = tile != nullptr;
   // k_approx=a1 on a legacy-input frame: the exact input stage runs (a1 has no legacy form); one line for the caller's
   // log, the first time in this context (take_frame_note)
   if (approx_a1_ && !use_tiled && !a1_legacy_noted_) {
     a1_legacy_noted_ = true;
-    frame_note_ = "model K: k_approx=a1 applies to the tiled input stage only; this context's frames on the legacy input path (a render size above 0.68 x the output, a jitter outside [-0.5, 0.5], or input_tiled=0) run the standard input stage (this line once per context)";
+    frame_note_ = "model K: k_approx=a1 applies to the tiled input stage only; this context's frames on the legacy input path (a jitter outside [-0.5, 0.5], or input_tiled=0) run the standard input stage (this line once per context)";
   }
   // The output colour taps by the tiled input kernel (HIP k_in_tiled_color[_uniform]) instead of a separate k_out_color:
   // the fast input stage on every backend; the exact input stage and k_approx=a1 (including k_mode=fast = a1,a2) on the
@@ -2107,8 +2108,8 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
         KInColorParams fused = {local, ctap_, ctapT_};
         if (use_uniforms) {
           KInColorUniformParams supplied = {fused, input_host};
-          if (!launch(kname("k_in_tiled_color_uniform"), cdiv(Bw_, 8) * cdiv(Bh_, 8), 256, &supplied)) return false;
-        } else if (!launch(kname("k_in_tiled_color"), cdiv(Bw_, 8) * cdiv(Bh_, 8), 256, &fused)) return false;
+          if (!launch(kname(tile->color_uniform), cdiv(Bw_, 8) * cdiv(Bh_, 8), 256, &supplied)) return false;
+        } else if (!launch(kname(tile->color), cdiv(Bw_, 8) * cdiv(Bh_, 8), 256, &fused)) return false;
         ++tiled_color_launches_;
       } else if (use_uniforms) {
         KInUniformParams supplied = {local, input_host};
@@ -2145,7 +2146,7 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
       !launch(kname("k_out_color"), cdiv((long long)rw * rh, kThreads), kThreads, &color))
     return false;
   if (!input_stage()) return false;
-  tiled_last_ = use_tiled;
+  tile_last_ = !tile ? 0 : use_tiled_color ? tile->side : kInputTiles[0].side;  // the plain forms have one tile side
   tiled_color_last_ = use_tiled_color;
   input_uniforms_last_ = use_uniforms;
   if (warm_at_ == "input" && !warm("input")) return false;  // k_warm=input: before the first stage
@@ -2234,10 +2235,19 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
   return true;
 }
 
-bool KRuntime::tiled_guard(int rw, int rh, float jx, float jy) const {
-  return W_ > 0 && W_ <= 16384 && H_ > 0 && H_ <= 16384 && Bw_ > 0 && Bw_ <= 4096 && Bh_ > 0 && Bh_ <= 4096 &&
-         rw > 0 && rw <= .68 * W_ && rh > 0 && rh <= .68 * H_ && std::isfinite(jx) && std::isfinite(jy) &&
-         std::fabs(jx) <= .5f && std::fabs(jy) <= .5f;
+// Only the _color__a1 forms have the larger tiles, so the output colour taps must be fused too (frame's use_tiled_color)
+bool KRuntime::large_tiles_on() const {
+  return tiled_input_ && approx_a1_ && in_exact_ && color_fuse_ && cfg_.backend == 3 && !s_breakpoints_fallback_ &&
+         4LL * Bw_ >= W_ && 4LL * Bh_ >= H_;
+}
+
+const KRuntime::InputTile* KRuntime::input_tile(int rw, int rh, float jx, float jy) const {
+  if (!(W_ > 0 && W_ <= 16384 && H_ > 0 && H_ <= 16384 && Bw_ > 0 && Bw_ <= 4096 && Bh_ > 0 && Bh_ <= 4096 && rw > 0 &&
+        rh > 0 && std::isfinite(jx) && std::isfinite(jy) && std::fabs(jx) <= .5f && std::fabs(jy) <= .5f))
+    return nullptr;
+  for (const InputTile& t : kInputTiles)
+    if (rw <= t.max_ratio * W_ && rh <= t.max_ratio * H_) return &t == kInputTiles || large_tiles_on() ? &t : nullptr;
+  return nullptr;
 }
 
 // Backend 3 (native D3D12): only the exact default path has D3D12 ports (owner 2026-10-09: K exact to the original;
@@ -2274,13 +2284,19 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
       if (!native_direct_ && input_uniforms_) v.push_back(tag + "k_in_tiled_color_uniform" + suffix);
       v.push_back(tag + "k_in_tiled_color" + d + suffix);
     }
+    for (size_t i = 1; large_tiles_on() && i < std::size(kInputTiles); ++i) {  // those the context's render sizes reach
+      const double below = kInputTiles[i - 1].max_ratio;
+      if (max_rw_ <= below * W_ && max_rh_ <= below * H_) break;
+      if (!native_direct_ && input_uniforms_) v.push_back(tag + kInputTiles[i].color_uniform + suffix);
+      v.push_back(tag + kInputTiles[i].color + d + suffix);
+    }
   }
   if (approx_a2_) {  // k_approx=a2 (opt-in)
     v.push_back("k_out_color" + d + "__a2");
     if (compact_head_) v.push_back("k_out_pixel_c" + d + approx_out_pixel_suffix());
   }
-  // the legacy input kernels: a render size above 0.68 x the output (up to 1.0, native AA / DLAA), a jitter outside
-  // [-0.5, 0.5], or input_tiled=0 (k_in_reset reads buffers only: no direct form)
+  // the legacy input kernels: a jitter outside [-0.5, 0.5], input_tiled=0, or without k_approx=a1 a render size above
+  // 0.68 x the output (up to 1.0, native AA / DLAA) (k_in_reset reads buffers only: no direct form)
   v.push_back("kx/k_in_color" + d);
   v.push_back("kx/k_in_reset");
   v.push_back("kx/k_in_base" + d);
@@ -2391,7 +2407,7 @@ const char* KRuntime::kernels() {
                        : std::string()) +
                   (in_exact_ ? " input=k_io_exact.co" : " input=k_io.co") + " output=k_io.co exposure=k_expo_scalars" +
                   std::string(" input_tiled=") + (tiled_input_ ? "1" : "0") +
-                  " input_actual=" + (tiled_last_ ? "tiled" : "legacy") +
+                  " input_actual=" + (!tile_last_ ? "legacy" : tile_last_ == 24 ? "tiled" : "tiled" + std::to_string(tile_last_)) +
                   " tiled_launches=" + std::to_string(tiled_launches_) +
                   " input_uniforms=" + (input_uniforms_last_ ? "host" : "gpu") +
                   " input_uniform_launches=" + std::to_string(input_uniform_launches_) +
